@@ -1,0 +1,1000 @@
+(() => {
+  'use strict';
+
+  const vscode = acquireVsCodeApi();
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    animationSelect: $('animationSelect'),
+    skinSelect: $('skinSelect'),
+    playBtn: $('playBtn'),
+    stopBtn: $('stopBtn'),
+    loopChk: $('loopChk'),
+    speedSelect: $('speedSelect'),
+    timeline: $('timeline'),
+    timeLabel: $('timeLabel'),
+    durationLabel: $('durationLabel'),
+    bonesChk: $('bonesChk'),
+    slotsChk: $('slotsChk'),
+    meshChk: $('meshChk'),
+    gridChk: $('gridChk'),
+    zoomInBtn: $('zoomInBtn'),
+    zoomOutBtn: $('zoomOutBtn'),
+    zoomResetBtn: $('zoomResetBtn'),
+    toggleSidebarBtn: $('toggleSidebarBtn'),
+    sidebar: $('sidebar'),
+    tree: $('tree'),
+    notice: $('notice'),
+    canvas: $('canvas'),
+    stage: $('stage'),
+    emptyHint: $('emptyHint'),
+    statusInfo: $('statusInfo'),
+  };
+  const ctx = els.canvas.getContext('2d');
+
+  const ACCENT = getComputedStyle(document.documentElement)
+    .getPropertyValue('--vscode-focusBorder').trim() || '#007fd4';
+
+  const state = {
+    bundle: null,
+    data: null,
+    atlas: null,
+    skins: [],
+    skinName: 'default',
+    animName: '',
+    anim: null,
+    duration: 0,
+    time: 0,
+    playing: false,
+    loop: true,
+    speed: 1,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    bones: [],
+    boneMap: new Map(),
+    slots: [],
+    slotMap: new Map(),
+    drawOrder: [],
+    deformMap: new Map(),
+    selectedBone: null,
+    showBones: false,
+    showSlots: false,
+    showMesh: false,
+    showGrid: true,
+    textures: new Map(),
+    regionCache: new Map(),
+    lastTs: 0,
+    fitted: false,
+    dpr: 1,
+    width: 0,
+    height: 0,
+  };
+
+  // ---------------------------------------------------------------------------
+  // 数学与工具
+  // ---------------------------------------------------------------------------
+  const deg = (d) => (d * Math.PI) / 180;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const num = (v, d = 0) => (typeof v === 'number' && !Number.isNaN(v) ? v : d);
+
+  function hexToRgba(hex, fallback = 'rgba(255,255,255,1)') {
+    if (!hex) return fallback;
+    const s = String(hex).replace(/^#/, '');
+    if (s.length !== 6 && s.length !== 8) return fallback;
+    const r = parseInt(s.slice(0, 2), 16);
+    const g = parseInt(s.slice(2, 4), 16);
+    const b = parseInt(s.slice(4, 6), 16);
+    const a = s.length === 8 ? parseInt(s.slice(6, 8), 16) / 255 : 1;
+    if ([r, g, b, a].some(Number.isNaN)) return fallback;
+    return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+  }
+
+  function cubicBezierY(curve, alpha) {
+    const [x1, y1, x2, y2] = curve;
+    const sampleX = (t) => 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t;
+    const sampleY = (t) => 3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t;
+    let lo = 0, hi = 1, t = alpha;
+    for (let i = 0; i < 14; i++) {
+      t = (lo + hi) / 2;
+      if (sampleX(t) < alpha) lo = t;
+      else hi = t;
+    }
+    return sampleY(t);
+  }
+
+  function frameValue(frame) {
+    if (!frame) return {};
+    if ('value' in frame && frame.value !== undefined) return { value: num(frame.value) };
+    if ('x' in frame || 'y' in frame) return { x: num(frame.x), y: num(frame.y) };
+    if ('color' in frame) return { color: frame.color };
+    if ('rgba' in frame) return { color: frame.rgba };
+    if ('name' in frame) return { name: frame.name };
+    if ('vertices' in frame) return { vertices: frame.vertices };
+    if ('offsets' in frame) return { offsets: frame.offsets };
+    return {};
+  }
+
+  function interpolateValues(a, b, t) {
+    const out = {};
+    for (const key of Object.keys(a)) {
+      const va = a[key], vb = b[key];
+      if (typeof va === 'number' && typeof vb === 'number') {
+        out[key] = va + (vb - va) * t;
+      } else {
+        out[key] = t < 0.5 ? va : vb;
+      }
+    }
+    return out;
+  }
+
+  function sampleFrames(frames, time, fallback) {
+    if (!frames || !frames.length) return fallback;
+    if (time <= frames[0].time) return frameValue(frames[0]);
+    const last = frames[frames.length - 1];
+    if (time >= last.time) return frameValue(last);
+    for (let i = 0; i < frames.length - 1; i++) {
+      const f0 = frames[i], f1 = frames[i + 1];
+      if (time >= f0.time && time <= f1.time) {
+        const v0 = frameValue(f0), v1 = frameValue(f1);
+        if (f0.curve === 'stepped' || f0.curve === 'step') return v0;
+        const span = f1.time - f0.time;
+        const alpha = span > 0 ? (time - f0.time) / span : 0;
+        const factor = Array.isArray(f0.curve) && f0.curve.length >= 4
+          ? cubicBezierY(f0.curve.slice(0, 4), alpha)
+          : alpha;
+        return interpolateValues(v0, v1, factor);
+      }
+    }
+    return frameValue(last);
+  }
+
+  function lastFrameBefore(frames, time) {
+    if (!frames || !frames.length) return null;
+    let found = frames[0];
+    for (const f of frames) {
+      if (f.time <= time) found = f;
+      else break;
+    }
+    return found;
+  }
+
+  function computeDuration(anim) {
+    if (!anim) return 0;
+    let max = 0;
+    const scan = (frames) => {
+      if (Array.isArray(frames) && frames.length) {
+        const t = frames[frames.length - 1].time;
+        if (typeof t === 'number' && t > max) max = t;
+      }
+    };
+    for (const bone of Object.values(anim.bones || {})) {
+      for (const timeline of Object.values(bone || {})) scan(timeline);
+    }
+    for (const slot of Object.values(anim.slots || {})) {
+      for (const timeline of Object.values(slot || {})) scan(timeline);
+    }
+    scan(anim.drawOrder);
+    const scanDeform = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
+        scan(node);
+      } else {
+        for (const child of Object.values(node)) scanDeform(child);
+      }
+    };
+    scanDeform(anim.deform);
+    return max;
+  }
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('贴图解码失败'));
+      img.src = src;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 图集纹理预处理：生成 y-up 坐标系可用的翻转画布，并校正旋转 region
+  // ---------------------------------------------------------------------------
+  async function prepareTextures(bundle) {
+    state.textures.clear();
+    state.regionCache.clear();
+    const atlas = bundle.atlas;
+    if (!atlas) return;
+
+    for (const page of atlas.pages) {
+      const dataUri = bundle.textures?.[page.name];
+      if (!dataUri) continue;
+      let img;
+      try {
+        img = await loadImage(dataUri);
+      } catch (e) {
+        continue;
+      }
+      const W = img.naturalWidth || page.width;
+      const H = img.naturalHeight || page.height;
+      const sxScale = page.width > 0 ? W / page.width : 1;
+      const syScale = page.height > 0 ? H / page.height : 1;
+
+      // 垂直翻转整页：在 y-up 世界坐标中直接 drawImage 即可得到正确朝向
+      const flipped = document.createElement('canvas');
+      flipped.width = W;
+      flipped.height = H;
+      const fctx = flipped.getContext('2d');
+      fctx.translate(0, H);
+      fctx.scale(1, -1);
+      fctx.drawImage(img, 0, 0, W, H);
+      state.textures.set(page.name, { canvas: flipped, original: img, width: W, height: H, sxScale, syScale });
+    }
+
+    for (const region of Object.values(atlas.regions || {})) {
+      const tex = state.textures.get(region.page);
+      if (!tex) continue;
+      const sw = region.width * tex.sxScale;
+      const sh = region.height * tex.syScale;
+      const sx = region.x * tex.sxScale;
+      const sy = region.y * tex.syScale;
+      if (sw <= 0 || sh <= 0) continue;
+
+      if (region.rotated) {
+        // 从原图提取区域 -> 逆时针旋转 90° 还原 -> 垂直翻转供 y-up 坐标系使用
+        const raw = document.createElement('canvas');
+        raw.width = Math.round(sw);
+        raw.height = Math.round(sh);
+        raw.getContext('2d').drawImage(tex.original, sx, sy, sw, sh, 0, 0, sw, sh);
+        const rot = document.createElement('canvas');
+        rot.width = Math.round(sh);
+        rot.height = Math.round(sw);
+        const rctx = rot.getContext('2d');
+        rctx.translate(0, sw);
+        rctx.rotate(-Math.PI / 2);
+        rctx.drawImage(raw, 0, 0);
+        const out = document.createElement('canvas');
+        out.width = rot.width;
+        out.height = rot.height;
+        const octx = out.getContext('2d');
+        octx.translate(0, out.height);
+        octx.scale(1, -1);
+        octx.drawImage(rot, 0, 0);
+        state.regionCache.set(region.name, {
+          canvas: out, sx: 0, sy: 0, sw: out.width, sh: out.height, region,
+        });
+      } else {
+        state.regionCache.set(region.name, {
+          canvas: tex.canvas,
+          sx,
+          sy: tex.height - sy - sh,
+          sw,
+          sh,
+          region,
+        });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 皮肤与骨架初始化
+  // ---------------------------------------------------------------------------
+  function normalizeSkins(data) {
+    const raw = data.skins;
+    const list = [];
+    if (Array.isArray(raw)) {
+      for (const skin of raw) {
+        list.push({
+          name: skin.name || 'default',
+          slots: skin.slots || {},
+          bones: skin.bones || [],
+        });
+      }
+    } else if (raw && typeof raw === 'object') {
+      for (const [name, skin] of Object.entries(raw)) {
+        list.push({ name, slots: skin?.slots || {}, bones: skin?.bones || [] });
+      }
+    }
+    if (list.length === 0) list.push({ name: 'default', slots: {}, bones: [] });
+    return list;
+  }
+
+  function mergedSkin() {
+    const slots = {};
+    const addSkin = (skin) => {
+      if (!skin) return;
+      for (const [slotName, attachments] of Object.entries(skin.slots || {})) {
+        if (!slots[slotName]) slots[slotName] = {};
+        for (const [attName, att] of Object.entries(attachments || {})) {
+          slots[slotName][attName] = att;
+        }
+      }
+    };
+    const def = state.skins.find((s) => s.name === 'default');
+    const selected = state.skins.find((s) => s.name === state.skinName);
+    addSkin(def);
+    if (selected && selected !== def) addSkin(selected);
+    return { slots };
+  }
+
+  function setupSkeleton() {
+    const data = state.data;
+    state.bones = [];
+    state.boneMap.clear();
+    state.slots = [];
+    state.slotMap.clear();
+    state.drawOrder = [];
+    state.deformMap.clear();
+
+    for (const def of data.bones || []) {
+      const bone = {
+        name: def.name,
+        parentName: def.parent || null,
+        parent: null,
+        x: num(def.x), y: num(def.y),
+        rotation: num(def.rotation),
+        scaleX: num(def.scaleX, 1), scaleY: num(def.scaleY, 1),
+        shearX: num(def.shearX), shearY: num(def.shearY),
+        length: num(def.length, 0),
+        transform: def.transform || 'normal',
+        a: 1, b: 0, c: 0, d: 1, worldX: 0, worldY: 0,
+      };
+      state.bones.push(bone);
+      state.boneMap.set(bone.name, bone);
+    }
+    for (const bone of state.bones) {
+      bone.parent = bone.parentName ? state.boneMap.get(bone.parentName) || null : null;
+    }
+
+    for (const def of data.slots || []) {
+      const slot = {
+        name: def.name,
+        boneName: def.bone,
+        attachmentName: def.attachment || null,
+        color: def.color || 'ffffffff',
+        blend: def.blend || 'normal',
+      };
+      state.slots.push(slot);
+      state.slotMap.set(slot.name, slot);
+      state.drawOrder.push(slot);
+    }
+    computeWorldTransforms();
+  }
+
+  function computeWorldTransforms() {
+    for (const bone of state.bones) {
+      const p = bone.parent;
+      const x = bone.x, y = bone.y;
+      const rot = bone.rotation;
+      const sx = bone.scaleX, sy = bone.scaleY;
+      const pa = Math.cos(deg(rot + bone.shearX)) * sx;
+      const pb = Math.cos(deg(rot + bone.shearX + 90)) * sy;
+      const pc = Math.sin(deg(rot + bone.shearY)) * sx;
+      const pd = Math.sin(deg(rot + bone.shearY + 90)) * sy;
+      if (p) {
+        bone.a = pa * p.a + pb * p.c;
+        bone.b = pa * p.b + pb * p.d;
+        bone.c = pc * p.a + pd * p.c;
+        bone.d = pc * p.b + pd * p.d;
+        bone.worldX = p.a * x + p.b * y + p.worldX;
+        bone.worldY = p.c * x + p.d * y + p.worldY;
+      } else {
+        bone.a = pa; bone.b = pb; bone.c = pc; bone.d = pd;
+        bone.worldX = x;
+        bone.worldY = y;
+      }
+    }
+  }
+
+  function applyAnimation() {
+    setupSkeleton();
+    const anim = state.anim;
+    const t = state.time;
+    if (!anim) return;
+
+    // 骨骼时间轴
+    for (const [boneName, timelines] of Object.entries(anim.bones || {})) {
+      const bone = state.boneMap.get(boneName);
+      if (!bone || !timelines) continue;
+      if (timelines.rotate) bone.rotation += sampleFrames(timelines.rotate, t, { value: 0 }).value;
+      if (timelines.translate) {
+        const v = sampleFrames(timelines.translate, t, { x: 0, y: 0 });
+        bone.x += v.x; bone.y += v.y;
+      }
+      if (timelines.scale) {
+        const v = sampleFrames(timelines.scale, t, { x: 1, y: 1 });
+        bone.scaleX *= v.x; bone.scaleY *= v.y;
+      }
+      if (timelines.shear) {
+        const v = sampleFrames(timelines.shear, t, { x: 0, y: 0 });
+        bone.shearX += v.x; bone.shearY += v.y;
+      }
+    }
+
+    // 槽位时间轴
+    for (const [slotName, timelines] of Object.entries(anim.slots || {})) {
+      const slot = state.slotMap.get(slotName);
+      if (!slot || !timelines) continue;
+      if (timelines.attachment) {
+        const frame = lastFrameBefore(timelines.attachment, t);
+        if (frame) slot.attachmentName = frame.name || null;
+      }
+      const colorTL = timelines.color || timelines.rgba;
+      if (colorTL) {
+        const v = sampleFrames(colorTL, t, { color: slot.color });
+        if (v.color) slot.color = v.color;
+      }
+    }
+
+    // drawOrder 时间轴
+    if (Array.isArray(anim.drawOrder)) {
+      const frame = lastFrameBefore(anim.drawOrder, t);
+      if (frame?.offsets?.length) {
+        const order = state.slots.slice();
+        for (const off of frame.offsets) {
+          const idx = order.findIndex((s) => s.name === off.slot);
+          if (idx < 0) continue;
+          const [slot] = order.splice(idx, 1);
+          const target = clamp(idx + num(off.offset), 0, order.length);
+          order.splice(target, 0, slot);
+        }
+        state.drawOrder = order;
+      }
+    }
+
+    // deform 时间轴
+    const scanDeform = (node, slotName, attName) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
+        const frame = lastFrameBefore(node, t);
+        if (frame?.vertices) state.deformMap.set(`${slotName}|${attName}`, frame.vertices);
+        return;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (slotName === null) scanDeform(child, key, null);
+        else if (attName === null) scanDeform(child, slotName, key);
+        else scanDeform(child, slotName, attName);
+      }
+    };
+    scanDeform(anim.deform, null, null);
+
+    computeWorldTransforms();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 绘制
+  // ---------------------------------------------------------------------------
+  function resizeCanvas() {
+    const rect = els.stage.getBoundingClientRect();
+    state.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    state.width = Math.max(1, rect.width);
+    state.height = Math.max(1, rect.height);
+    els.canvas.width = Math.round(state.width * state.dpr);
+    els.canvas.height = Math.round(state.height * state.dpr);
+  }
+
+  function setWorldTransform() {
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    ctx.translate(state.width / 2 + state.panX, state.height / 2 + state.panY);
+    ctx.scale(state.zoom, -state.zoom);
+  }
+
+  function fitView() {
+    const sk = state.data?.skeleton || {};
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const include = (x, y, pad = 40) => {
+      if (x - pad < minX) minX = x - pad;
+      if (y - pad < minY) minY = y - pad;
+      if (x + pad > maxX) maxX = x + pad;
+      if (y + pad > maxY) maxY = y + pad;
+    };
+
+    for (const bone of state.bones) {
+      include(bone.worldX, bone.worldY, 10);
+      include(bone.worldX + bone.a * bone.length, bone.worldY + bone.c * bone.length, 10);
+    }
+
+    const skin = mergedSkin();
+    for (const slot of state.slots) {
+      const att = skin.slots[slot.name]?.[slot.attachmentName];
+      const bone = state.boneMap.get(slot.boneName);
+      if (!att || !bone) continue;
+      const w = num(att.width, 60), h = num(att.height, 60);
+      const cx = bone.worldX + bone.a * num(att.x) + bone.b * num(att.y);
+      const cy = bone.worldY + bone.c * num(att.x) + bone.d * num(att.y);
+      include(cx - w, cy - h, 0);
+      include(cx + w, cy + h, 0);
+    }
+
+    if (!Number.isFinite(minX)) {
+      minX = -(sk.width || 200) / 2;
+      maxX = (sk.width || 200) / 2;
+      minY = -(sk.height || 200) / 2;
+      maxY = (sk.height || 200) / 2;
+    }
+    const bw = Math.max(10, maxX - minX);
+    const bh = Math.max(10, maxY - minY);
+    state.zoom = clamp(Math.min((state.width * 0.8) / bw, (state.height * 0.8) / bh), 0.02, 20);
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    state.panX = -cx * state.zoom;
+    state.panY = cy * state.zoom;
+    state.fitted = true;
+  }
+
+  function drawGrid() {
+    if (!state.showGrid) return;
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    const step = 48;
+    const ox = ((state.panX % step) + step) % step;
+    const oy = ((state.panY % step) + step) % step;
+    ctx.strokeStyle = getComputedStyle(document.documentElement)
+      .getPropertyValue('--vscode-editorWidget-border').trim() || 'rgba(128,128,128,0.18)';
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = ox; x < state.width; x += step) {
+      ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, state.height);
+    }
+    for (let y = oy; y < state.height; y += step) {
+      ctx.moveTo(0, y + 0.5); ctx.lineTo(state.width, y + 0.5);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  function findRegion(att, slotName) {
+    const keys = [att.path, att.name, att.filename, slotName];
+    for (const key of keys) {
+      if (key && state.regionCache.has(key)) return state.regionCache.get(key);
+    }
+    return null;
+  }
+
+  function drawTexturedTriangle(img, s0, s1, s2, d0, d1, d2) {
+    const denom = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (s1[1] - s0[1]);
+    if (Math.abs(denom) < 1e-6) return;
+    const a = ((d1[0] - d0[0]) * (s2[1] - s0[1]) - (d2[0] - d0[0]) * (s1[1] - s0[1])) / denom;
+    const b = ((d1[1] - d0[1]) * (s2[1] - s0[1]) - (d2[1] - d0[1]) * (s1[1] - s0[1])) / denom;
+    const c = ((d2[0] - d0[0]) * (s1[0] - s0[0]) - (d1[0] - d0[0]) * (s2[0] - s0[0])) / denom;
+    const d = ((d2[1] - d0[1]) * (s1[0] - s0[0]) - (d1[1] - d0[1]) * (s2[0] - s0[0])) / denom;
+    const e = d0[0] - a * s0[0] - c * s0[1];
+    const f = d0[1] - b * s0[0] - d * s0[1];
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(d0[0], d0[1]);
+    ctx.lineTo(d1[0], d1[1]);
+    ctx.lineTo(d2[0], d2[1]);
+    ctx.closePath();
+    ctx.clip();
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  function drawPlaceholder(w, h, label) {
+    ctx.fillStyle = 'rgba(255,140,80,0.28)';
+    ctx.strokeStyle = 'rgba(255,140,80,0.9)';
+    ctx.lineWidth = 1 / state.zoom;
+    ctx.fillRect(-w / 2, -h / 2, w, h);
+    ctx.strokeRect(-w / 2, -h / 2, w, h);
+    ctx.save();
+    ctx.scale(1, -1);
+    ctx.fillStyle = ACCENT;
+    ctx.font = `${Math.max(8, 11 / state.zoom)}px sans-serif`;
+    ctx.fillText(label || '?', -w / 2 + 2, -h / 2 + 12 / state.zoom);
+    ctx.restore();
+  }
+
+  function drawRegion(att, slot, skin) {
+    const cached = findRegion(att, slot.name);
+    const w = num(att.width, cached?.region.origWidth || cached?.sw || 0);
+    const h = num(att.height, cached?.region.origHeight || cached?.sh || 0);
+    const ox = cached ? num(cached.region.offsetX) : 0;
+    const oy = cached ? num(cached.region.offsetY) : 0;
+
+    ctx.translate(num(att.x) + ox, num(att.y) + oy);
+    ctx.rotate(deg(num(att.rotation)));
+    ctx.scale(num(att.scaleX, 1), num(att.scaleY, 1));
+
+    if (cached) {
+      ctx.drawImage(cached.canvas, cached.sx, cached.sy, cached.sw, cached.sh, -w / 2, -h / 2, w, h);
+    } else {
+      drawPlaceholder(w || 20, h || 20, att.path || att.filename || att.name || slot.name);
+    }
+
+    if (state.showSlots) {
+      ctx.strokeStyle = ACCENT;
+      ctx.lineWidth = 1 / state.zoom;
+      ctx.strokeRect(-w / 2, -h / 2, w, h);
+    }
+  }
+
+  function drawMesh(att, slot, attName) {
+    const baseVertices = att.vertices || [];
+    const vertices =
+      state.deformMap.get(`${slot.name}|${attName}`) ||
+      state.deformMap.get(`${slot.name}|${att.name || ''}`) ||
+      state.deformMap.get(`${slot.name}|null`) ||
+      baseVertices;
+    const triangles = att.triangles || [];
+    const uvs = att.uvs || [];
+    const cached = findRegion(att, slot.name);
+    const nVerts = Math.floor(vertices.length / 2);
+
+    if (cached) {
+      for (let i = 0; i < triangles.length; i += 3) {
+        const i0 = triangles[i], i1 = triangles[i + 1], i2 = triangles[i + 2];
+        if (i0 >= nVerts || i1 >= nVerts || i2 >= nVerts) continue;
+        const src = [i0, i1, i2].map((idx) => [
+          cached.sx + (uvs[idx * 2] || 0) * cached.sw,
+          cached.sy + (1 - (uvs[idx * 2 + 1] || 0)) * cached.sh,
+        ]);
+        const dst = [i0, i1, i2].map((idx) => [vertices[idx * 2], vertices[idx * 2 + 1]]);
+        drawTexturedTriangle(cached.canvas, src[0], src[1], src[2], dst[0], dst[1], dst[2]);
+      }
+    } else {
+      ctx.fillStyle = 'rgba(255,140,80,0.25)';
+      ctx.beginPath();
+      for (let i = 0; i < triangles.length; i += 3) {
+        ctx.moveTo(vertices[triangles[i] * 2], vertices[triangles[i] * 2 + 1]);
+        ctx.lineTo(vertices[triangles[i + 1] * 2], vertices[triangles[i + 1] * 2 + 1]);
+        ctx.lineTo(vertices[triangles[i + 2] * 2], vertices[triangles[i + 2] * 2 + 1]);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    if (state.showMesh || state.showSlots) {
+      ctx.strokeStyle = state.showMesh ? ACCENT : 'rgba(255,180,80,0.8)';
+      ctx.lineWidth = 1 / state.zoom;
+      for (let i = 0; i < triangles.length; i += 3) {
+        const p = [triangles[i], triangles[i + 1], triangles[i + 2]];
+        ctx.beginPath();
+        ctx.moveTo(vertices[p[0] * 2], vertices[p[0] * 2 + 1]);
+        for (let k = 1; k < 3; k++) ctx.lineTo(vertices[p[k] * 2], vertices[p[k] * 2 + 1]);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawBoundingBox(att) {
+    if (!state.showSlots && !state.showMesh) return;
+    const v = att.vertices || [];
+    if (v.length < 4) return;
+    ctx.strokeStyle = 'rgba(120,220,160,0.9)';
+    ctx.lineWidth = 1 / state.zoom;
+    ctx.beginPath();
+    ctx.moveTo(v[0], v[1]);
+    for (let i = 2; i < v.length; i += 2) ctx.lineTo(v[i], v[i + 1]);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  function render() {
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    ctx.clearRect(0, 0, state.width, state.height);
+    drawGrid();
+    if (!state.data) return;
+
+    setWorldTransform();
+    const skin = mergedSkin();
+
+    for (const slot of state.drawOrder) {
+      const bone = state.boneMap.get(slot.boneName);
+      if (!bone) continue;
+      const attName = slot.attachmentName;
+      if (!attName) continue;
+      const att = skin.slots[slot.name]?.[attName];
+      if (!att) continue;
+
+      ctx.save();
+      ctx.transform(bone.a, bone.c, bone.b, bone.d, bone.worldX, bone.worldY);
+      const rgba = hexToRgba(slot.color, null);
+      if (rgba) {
+        const m = rgba.match(/rgba\((\d+),(\d+),(\d+),([\d.]+)\)/);
+        if (m) ctx.globalAlpha = parseFloat(m[4]);
+      }
+      if (slot.blend === 'additive') ctx.globalCompositeOperation = 'lighter';
+      else if (slot.blend === 'multiply') ctx.globalCompositeOperation = 'multiply';
+      else if (slot.blend === 'screen') ctx.globalCompositeOperation = 'screen';
+
+      const isMesh = att.type === 'mesh' || (Array.isArray(att.vertices) && att.vertices.length > 8);
+      const isBB = att.type === 'boundingbox' || (Array.isArray(att.vertices) && att.edges);
+      if (isBB) drawBoundingBox(att);
+      else if (isMesh) drawMesh(att, slot, attName);
+      else drawRegion(att, slot, skin);
+      ctx.restore();
+    }
+
+    // 骨骼线叠加
+    if (state.showBones || state.selectedBone) {
+      setWorldTransform();
+      for (const bone of state.bones) {
+        const active = state.selectedBone === bone.name;
+        if (!state.showBones && !active) continue;
+        const len = bone.length || 24;
+        ctx.strokeStyle = active ? '#ff4d4f' : ACCENT;
+        ctx.fillStyle = active ? '#ff4d4f' : ACCENT;
+        ctx.lineWidth = (active ? 2 : 1.2) / state.zoom;
+        ctx.beginPath();
+        ctx.moveTo(bone.worldX, bone.worldY);
+        ctx.lineTo(bone.worldX + bone.a * len, bone.worldY + bone.c * len);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(bone.worldX, bone.worldY, (active ? 4.5 : 3) / state.zoom, 0, Math.PI * 2);
+        ctx.fill();
+        if (active) {
+          ctx.save();
+          ctx.scale(1, -1);
+          ctx.font = `${Math.max(10, 12 / state.zoom)}px sans-serif`;
+          ctx.fillText(bone.name, bone.worldX + 6 / state.zoom, bone.worldY - 6 / state.zoom);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
+  function showNotice(bundle) {
+    const messages = [...(bundle.warnings || []), ...(bundle.errors || [])];
+    if (!messages.length) {
+      els.notice.classList.add('hidden');
+      return;
+    }
+    els.notice.classList.remove('hidden');
+    els.notice.classList.toggle('error', (bundle.errors || []).length > 0);
+    els.notice.textContent = messages.join('  |  ');
+  }
+
+  function buildTree() {
+    els.tree.innerHTML = '';
+    const section = document.createElement('div');
+    section.className = 'tree-section';
+    section.textContent = `骨骼 (${state.bones.length})`;
+    els.tree.appendChild(section);
+
+    const children = new Map();
+    for (const bone of state.bones) {
+      const key = bone.parentName || '';
+      if (!children.has(key)) children.set(key, []);
+      children.get(key).push(bone);
+    }
+    const renderBranch = (parentName, depth) => {
+      for (const bone of children.get(parentName) || []) {
+        const item = document.createElement('div');
+        item.className = 'tree-item' + (state.selectedBone === bone.name ? ' selected' : '');
+        item.style.paddingLeft = `${8 + depth * 12}px`;
+        const glyph = document.createElement('span');
+        glyph.className = 'glyph';
+        glyph.textContent = depth === 0 ? '◆' : '└';
+        const label = document.createElement('span');
+        label.textContent = bone.name;
+        item.append(glyph, label);
+        item.addEventListener('click', () => {
+          state.selectedBone = state.selectedBone === bone.name ? null : bone.name;
+          buildTree();
+          render();
+        });
+        els.tree.appendChild(item);
+        renderBranch(bone.name, depth + 1);
+      }
+    };
+    renderBranch('', 0);
+
+    const slotSection = document.createElement('div');
+    slotSection.className = 'tree-section';
+    slotSection.textContent = `槽位 (${state.slots.length})`;
+    els.tree.appendChild(slotSection);
+    for (const slot of state.slots) {
+      const item = document.createElement('div');
+      item.className = 'tree-item';
+      item.style.paddingLeft = '14px';
+      const glyph = document.createElement('span');
+      glyph.className = 'glyph';
+      glyph.textContent = '▫';
+      const label = document.createElement('span');
+      label.textContent = `${slot.name} → ${slot.attachmentName || '(空)'}`;
+      item.append(glyph, label);
+      els.tree.appendChild(item);
+    }
+  }
+
+  function updateStatus() {
+    const sk = state.data?.skeleton || {};
+    const pages = state.atlas?.pages.length || 0;
+    const loaded = state.textures.size;
+    els.statusInfo.textContent =
+      `Spine ${state.bundle?.spineVersion || '?'} · 骨骼 ${state.bones.length} · ` +
+      `槽位 ${state.slots.length} · 动画 ${Object.keys(state.data?.animations || {}).length} · ` +
+      `图集 ${pages} 页 (贴图 ${loaded}/${pages})` +
+      (sk.images ? ` · images: ${sk.images}` : '');
+    els.durationLabel.textContent = `${state.duration.toFixed(2)}s`;
+    els.timeLabel.textContent = `${state.time.toFixed(2)}s`;
+    els.timeline.value = state.duration > 0 ? String(Math.round((state.time / state.duration) * 1000)) : '0';
+    els.playBtn.textContent = state.playing ? '暂停' : '播放';
+  }
+
+  async function loadBundle(bundle) {
+    state.bundle = bundle;
+    showNotice(bundle);
+
+    if (bundle.errors?.length || !bundle.skeletonData) {
+      state.data = null;
+      els.emptyHint.textContent = bundle.errors?.join('\n') || '无法加载骨骼数据';
+      els.emptyHint.classList.remove('hidden');
+      els.statusInfo.textContent = '加载失败';
+      return;
+    }
+    els.emptyHint.classList.add('hidden');
+
+    await prepareTextures(bundle);
+    state.data = bundle.skeletonData;
+    state.atlas = bundle.atlas;
+    state.skins = normalizeSkins(state.data);
+
+    // 皮肤下拉
+    els.skinSelect.innerHTML = '';
+    for (const skin of state.skins) {
+      const opt = document.createElement('option');
+      opt.value = skin.name;
+      opt.textContent = skin.name;
+      els.skinSelect.appendChild(opt);
+    }
+    const defaultSkin = state.skins.find((s) => s.name === 'default') || state.skins[0];
+    state.skinName = defaultSkin.name;
+    els.skinSelect.value = state.skinName;
+
+    // 动画下拉
+    const anims = Object.keys(state.data.animations || {});
+    els.animationSelect.innerHTML = '';
+    if (anims.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '(无动画)';
+      els.animationSelect.appendChild(opt);
+    } else {
+      for (const name of anims) {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        els.animationSelect.appendChild(opt);
+      }
+    }
+
+    state.fitted = false;
+    selectAnimation(anims[0] || '', true);
+    buildTree();
+    updateStatus();
+    render();
+  }
+
+  function selectAnimation(name, autoPlay = true) {
+    state.animName = name;
+    state.anim = state.data?.animations?.[name] || null;
+    state.duration = computeDuration(state.anim);
+    state.time = 0;
+    state.playing = autoPlay && state.duration > 0;
+    els.animationSelect.value = name;
+    applyAnimation();
+    if (!state.fitted) fitView();
+    updateStatus();
+  }
+
+  function tick(ts) {
+    if (state.lastTs && state.playing && state.duration > 0) {
+      const dt = Math.min((ts - state.lastTs) / 1000, 0.1) * state.speed;
+      state.time += dt;
+      if (state.time >= state.duration) {
+        if (state.loop) state.time %= state.duration;
+        else {
+          state.time = state.duration;
+          state.playing = false;
+        }
+      }
+      applyAnimation();
+      updateStatus();
+    }
+    state.lastTs = ts;
+    render();
+    requestAnimationFrame(tick);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 事件
+  // ---------------------------------------------------------------------------
+  els.playBtn.addEventListener('click', () => {
+    if (!state.anim || state.duration <= 0) return;
+    state.playing = !state.playing;
+    updateStatus();
+  });
+  els.stopBtn.addEventListener('click', () => {
+    state.playing = false;
+    state.time = 0;
+    applyAnimation();
+    updateStatus();
+  });
+  els.loopChk.addEventListener('change', () => { state.loop = els.loopChk.checked; });
+  els.speedSelect.addEventListener('change', () => { state.speed = parseFloat(els.speedSelect.value) || 1; });
+  els.animationSelect.addEventListener('change', () => selectAnimation(els.animationSelect.value, state.playing));
+  els.skinSelect.addEventListener('change', () => {
+    state.skinName = els.skinSelect.value;
+    applyAnimation();
+    render();
+  });
+  els.timeline.addEventListener('input', () => {
+    state.playing = false;
+    state.time = (parseInt(els.timeline.value, 10) / 1000) * state.duration;
+    applyAnimation();
+    updateStatus();
+  });
+  els.bonesChk.addEventListener('change', () => { state.showBones = els.bonesChk.checked; render(); });
+  els.slotsChk.addEventListener('change', () => { state.showSlots = els.slotsChk.checked; render(); });
+  els.meshChk.addEventListener('change', () => { state.showMesh = els.meshChk.checked; render(); });
+  els.gridChk.addEventListener('change', () => { state.showGrid = els.gridChk.checked; render(); });
+  els.toggleSidebarBtn.addEventListener('click', () => els.sidebar.classList.toggle('collapsed'));
+
+  const zoomAt = (factor, clientX, clientY) => {
+    const rect = els.canvas.getBoundingClientRect();
+    const px = clientX - rect.left - state.width / 2;
+    const py = clientY - rect.top - state.height / 2;
+    const next = clamp(state.zoom * factor, 0.01, 40);
+    const ratio = next / state.zoom;
+    state.panX = px - (px - state.panX) * ratio;
+    state.panY = py - (py - state.panY) * ratio;
+    state.zoom = next;
+    render();
+  };
+  els.zoomInBtn.addEventListener('click', () => zoomAt(1.25, state.width / 2, state.height / 2));
+  els.zoomOutBtn.addEventListener('click', () => zoomAt(0.8, state.width / 2, state.height / 2));
+  els.zoomResetBtn.addEventListener('click', () => { fitView(); updateStatus(); render(); });
+
+  els.canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX, e.clientY);
+  }, { passive: false });
+
+  let dragging = false, lastX = 0, lastY = 0;
+  els.canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    lastX = e.clientX; lastY = e.clientY;
+    els.canvas.classList.add('dragging');
+    els.canvas.setPointerCapture(e.pointerId);
+  });
+  els.canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    state.panX += e.clientX - lastX;
+    state.panY += e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    render();
+  });
+  const endDrag = () => { dragging = false; els.canvas.classList.remove('dragging'); };
+  els.canvas.addEventListener('pointerup', endDrag);
+  els.canvas.addEventListener('pointercancel', endDrag);
+  els.canvas.addEventListener('dblclick', () => { fitView(); render(); });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      els.playBtn.click();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    resizeCanvas();
+    render();
+  });
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || msg.type !== 'load') return;
+    void loadBundle(msg.bundle);
+  });
+
+  // 初始化
+  resizeCanvas();
+  vscode.postMessage({ type: 'ready' });
+  requestAnimationFrame(tick);
+})();

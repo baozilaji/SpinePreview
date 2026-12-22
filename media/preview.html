@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: __CSP_SOURCE__; style-src __CSP_SOURCE__ 'unsafe-inline'; script-src __CSP_SOURCE__ 'unsafe-inline';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="__CSS_URI__" />
+  <title>Spine Preview</title>
+</head>
+<body>
+  <div id="app">
+    <header class="toolbar">
+      <div class="toolbar-row">
+        <label class="field" title="选择动画">
+          <span>动画</span>
+          <select id="animationSelect"></select>
+        </label>
+        <button id="playBtn" class="btn primary" title="播放 / 暂停 (空格)">暂停</button>
+        <button id="stopBtn" class="btn" title="停止并回到起点">停止</button>
+        <label class="checkbox" title="循环播放">
+          <input type="checkbox" id="loopChk" checked /><span>循环</span>
+        </label>
+        <label class="field compact" title="播放速度">
+          <span>速度</span>
+          <select id="speedSelect">
+            <option value="0.25">0.25x</option>
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2x</option>
+          </select>
+        </label>
+        <label class="field" title="选择皮肤">
+          <span>皮肤</span>
+          <select id="skinSelect"></select>
+        </label>
+      </div>
+      <div class="toolbar-row timeline-row">
+        <span id="timeLabel" class="time-label">0.00s</span>
+        <input type="range" id="timeline" min="0" max="1000" value="0" step="1" title="拖动时间轴" />
+        <span id="durationLabel" class="time-label">0.00s</span>
+        <div class="spacer"></div>
+        <label class="checkbox"><input type="checkbox" id="bonesChk" /><span>骨骼</span></label>
+        <label class="checkbox"><input type="checkbox" id="slotsChk" /><span>附件框</span></label>
+        <label class="checkbox"><input type="checkbox" id="meshChk" /><span>网格</span></label>
+        <label class="checkbox"><input type="checkbox" id="gridChk" checked /><span>参考网格</span></label>
+        <div class="sep"></div>
+        <button id="zoomOutBtn" class="btn icon" title="缩小">−</button>
+        <button id="zoomResetBtn" class="btn icon" title="重置视图 (双击画布)">⟲</button>
+        <button id="zoomInBtn" class="btn icon" title="放大">+</button>
+      </div>
+    </header>
+
+    <div id="notice" class="notice hidden"></div>
+
+    <main class="main">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <span>骨骼层级</span>
+          <button id="toggleSidebarBtn" class="btn icon tiny" title="折叠 / 展开">‹</button>
+        </div>
+        <div id="tree" class="tree"></div>
+      </aside>
+      <div id="stage" class="stage">
+        <canvas id="canvas"></canvas>
+        <div id="emptyHint" class="empty-hint hidden"></div>
+      </div>
+    </main>
+
+    <footer class="statusbar">
+      <span id="statusInfo">正在加载…</span>
+      <span class="spacer"></span>
+      <span id="statusHints">滚轮缩放 · 拖拽平移 · 双击重置 · 空格播放</span>
+    </footer>
+  </div>
+  <script src="__JS_URI__"></script>
+</body>
+</html>

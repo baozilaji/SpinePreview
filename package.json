@@ -1,0 +1,124 @@
+{
+  "name": "spine-preview",
+  "displayName": "Spine Preview",
+  "description": "在 VSCode 中直接预览 Spine 2D 骨骼动画（.json / .skel + .atlas + 贴图）",
+  "version": "0.1.0",
+  "publisher": "workbuddy",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "spine",
+    "skeleton",
+    "animation",
+    "2d",
+    "preview"
+  ],
+  "activationEvents": [
+    "onCustomEditor:spinePreview.editor",
+    "onCommand:spinePreview.openPreview",
+    "onCommand:spinePreview.selectAtlas",
+    "onCommand:spinePreview.selectTextures"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "spinePreview.openPreview",
+        "title": "Spine: 预览骨骼动画",
+        "category": "Spine"
+      },
+      {
+        "command": "spinePreview.selectAtlas",
+        "title": "Spine: 手动关联图集 (.atlas)",
+        "category": "Spine"
+      },
+      {
+        "command": "spinePreview.selectTextures",
+        "title": "Spine: 手动关联贴图 (.png)",
+        "category": "Spine"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "spinePreview.editor",
+        "displayName": "Spine 动画预览",
+        "selector": [
+          { "filenamePattern": "*.skel" },
+          { "filenamePattern": "*.json" },
+          { "filenamePattern": "*.Spine" }
+        ],
+        "priority": "option"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "spinePreview.openPreview",
+          "when": "resourceExtname == .json || resourceExtname == .skel",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "spinePreview.openPreview",
+          "when": "resourceExtname == .json || resourceExtname == .skel",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "spinePreview.selectAtlas",
+          "when": "activeCustomEditorId == spinePreview.editor",
+          "group": "navigation"
+        },
+        {
+          "command": "spinePreview.selectTextures",
+          "when": "activeCustomEditorId == spinePreview.editor",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Spine Preview",
+      "properties": {
+        "spinePreview.atlasPath": {
+          "type": "string",
+          "default": "",
+          "description": "全局默认 .atlas 文件路径（留空则自动按同名/同目录查找）"
+        },
+        "spinePreview.textureDir": {
+          "type": "string",
+          "default": "",
+          "description": "全局默认贴图搜索目录（留空则自动在图集与骨骼文件所在目录查找）"
+        },
+        "spinePreview.showBonesByDefault": {
+          "type": "boolean",
+          "default": false,
+          "description": "打开预览时是否默认显示骨骼线"
+        },
+        "spinePreview.autoPlay": {
+          "type": "boolean",
+          "default": true,
+          "description": "打开预览时是否自动播放第一个动画"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.80.0",
+    "typescript": "^5.4.0"
+  }
+}

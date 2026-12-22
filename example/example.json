@@ -1,0 +1,420 @@
+{
+  "skeleton": {
+    "spine": "4.1.23",
+    "x": 0,
+    "y": 0,
+    "width": 160,
+    "height": 240,
+    "images": "./"
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "hip",
+      "parent": "root",
+      "x": 0,
+      "y": 40
+    },
+    {
+      "name": "torso",
+      "parent": "hip",
+      "x": 0,
+      "y": 15
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "x": 0,
+      "y": 72
+    },
+    {
+      "name": "armL",
+      "parent": "torso",
+      "x": -38,
+      "y": 48,
+      "rotation": 25
+    },
+    {
+      "name": "armR",
+      "parent": "torso",
+      "x": 38,
+      "y": 48,
+      "rotation": -25
+    },
+    {
+      "name": "legL",
+      "parent": "hip",
+      "x": -18,
+      "y": -25,
+      "rotation": -8
+    },
+    {
+      "name": "legR",
+      "parent": "hip",
+      "x": 18,
+      "y": -25,
+      "rotation": 8
+    }
+  ],
+  "slots": [
+    {
+      "name": "legL",
+      "bone": "legL",
+      "attachment": "legL"
+    },
+    {
+      "name": "legR",
+      "bone": "legR",
+      "attachment": "legR"
+    },
+    {
+      "name": "armL",
+      "bone": "armL",
+      "attachment": "armL"
+    },
+    {
+      "name": "armR",
+      "bone": "armR",
+      "attachment": "armR"
+    },
+    {
+      "name": "body",
+      "bone": "torso",
+      "attachment": "body"
+    },
+    {
+      "name": "head",
+      "bone": "head",
+      "attachment": "head"
+    },
+    {
+      "name": "eyeL",
+      "bone": "head",
+      "attachment": "eyeL"
+    },
+    {
+      "name": "eyeR",
+      "bone": "head",
+      "attachment": "eyeR"
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "slots": {
+        "legL": {
+          "legL": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 0.52,
+            "scaleY": 0.52,
+            "width": 64,
+            "height": 64,
+            "filename": "limb"
+          }
+        },
+        "legR": {
+          "legR": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 0.52,
+            "scaleY": 0.52,
+            "width": 64,
+            "height": 64,
+            "filename": "limb"
+          }
+        },
+        "armL": {
+          "armL": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 0.46,
+            "scaleY": 0.46,
+            "width": 64,
+            "height": 64,
+            "filename": "limb"
+          }
+        },
+        "armR": {
+          "armR": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 0.46,
+            "scaleY": 0.46,
+            "width": 64,
+            "height": 64,
+            "filename": "limb"
+          }
+        },
+        "body": {
+          "body": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 1.15,
+            "scaleY": 1.15,
+            "width": 64,
+            "height": 64,
+            "filename": "body"
+          }
+        },
+        "head": {
+          "head": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 1,
+            "scaleY": 1,
+            "width": 64,
+            "height": 64,
+            "filename": "head"
+          }
+        },
+        "eyeL": {
+          "eyeL": {
+            "x": -12,
+            "y": 6,
+            "rotation": 0,
+            "scaleX": 0.14,
+            "scaleY": 0.14,
+            "width": 64,
+            "height": 64,
+            "filename": "eye"
+          }
+        },
+        "eyeR": {
+          "eyeR": {
+            "x": 12,
+            "y": 6,
+            "rotation": 0,
+            "scaleX": 0.14,
+            "scaleY": 0.14,
+            "width": 64,
+            "height": 64,
+            "filename": "eye"
+          }
+        }
+      }
+    },
+    {
+      "name": "blue",
+      "slots": {
+        "body": {
+          "body": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 1.25,
+            "scaleY": 1.25,
+            "width": 64,
+            "height": 64,
+            "filename": "body"
+          }
+        },
+        "armL": {
+          "armL": {
+            "x": 0,
+            "y": 0,
+            "rotation": 0,
+            "scaleX": 0.6,
+            "scaleY": 0.6,
+            "width": 64,
+            "height": 64,
+            "filename": "limb"
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "idle": {
+      "bones": {
+        "torso": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0,
+              "curve": [
+                0.42,
+                0,
+                0.58,
+                1
+              ]
+            },
+            {
+              "time": 0.6,
+              "value": 3,
+              "curve": [
+                0.42,
+                0,
+                0.58,
+                1
+              ]
+            },
+            {
+              "time": 1.2,
+              "value": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.6,
+              "value": -5
+            },
+            {
+              "time": 1.2,
+              "value": 0
+            }
+          ]
+        },
+        "armL": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 25
+            },
+            {
+              "time": 0.6,
+              "value": 38
+            },
+            {
+              "time": 1.2,
+              "value": 25
+            }
+          ]
+        },
+        "armR": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": -25
+            },
+            {
+              "time": 0.6,
+              "value": -38
+            },
+            {
+              "time": 1.2,
+              "value": -25
+            }
+          ]
+        },
+        "legL": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": -8
+            },
+            {
+              "time": 0.6,
+              "value": -2
+            },
+            {
+              "time": 1.2,
+              "value": -8
+            }
+          ]
+        },
+        "legR": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 8
+            },
+            {
+              "time": 0.6,
+              "value": 2
+            },
+            {
+              "time": 1.2,
+              "value": 8
+            }
+          ]
+        }
+      }
+    },
+    "wave": {
+      "bones": {
+        "armR": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": -25
+            },
+            {
+              "time": 0.3,
+              "value": -145
+            },
+            {
+              "time": 0.6,
+              "value": -115
+            },
+            {
+              "time": 0.9,
+              "value": -145
+            },
+            {
+              "time": 1.2,
+              "value": -115
+            },
+            {
+              "time": 1.6,
+              "value": -25
+            }
+          ]
+        },
+        "torso": {
+          "translate": [
+            {
+              "time": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "time": 0.8,
+              "x": 0,
+              "y": 10
+            },
+            {
+              "time": 1.6,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.4,
+              "value": 8
+            },
+            {
+              "time": 0.8,
+              "value": -4
+            },
+            {
+              "time": 1.6,
+              "value": 0
+            }
+          ]
+        }
+      }
+    }
+  }
+}
