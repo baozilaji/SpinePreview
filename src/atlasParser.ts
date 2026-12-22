@@ -123,6 +123,7 @@ export function parseAtlas(text: string): AtlasData {
       rotated: false,
       rotateDeg: 0,
     };
+    let hasBounds = false;
     for (const { key, val } of block.props) {
       switch (key) {
         case 'xy': {
@@ -143,6 +144,7 @@ export function parseAtlas(text: string): AtlasData {
           region.y = y || 0;
           region.width = w || 0;
           region.height = h || 0;
+          hasBounds = true;
           break;
         }
         case 'orig': {
@@ -178,6 +180,13 @@ export function parseAtlas(text: string): AtlasData {
           break;
         }
       }
+    }
+    // Spine 4.2: bounds 给出的是未旋转的宽高；rotate:90/270 时图集内实际矩形宽高互换。
+    // 3.x/4.1 的 size 已是图集内实际宽高，不需要交换。
+    if (hasBounds && region.rotated && Math.abs(region.rotateDeg % 180) === 90) {
+      const tmp = region.width;
+      region.width = region.height;
+      region.height = tmp;
     }
     result.regions[region.name] = region;
   }

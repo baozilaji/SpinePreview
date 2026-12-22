@@ -91,6 +91,24 @@
     return `rgba(${r},${g},${b},${a.toFixed(3)})`;
   }
 
+  function parseColorChannels(hex) {
+    const s = String(hex || '').replace(/^#/, '');
+    if (s.length !== 6 && s.length !== 8) return null;
+    const ch = [
+      parseInt(s.slice(0, 2), 16) / 255,
+      parseInt(s.slice(2, 4), 16) / 255,
+      parseInt(s.slice(4, 6), 16) / 255,
+      s.length === 8 ? parseInt(s.slice(6, 8), 16) / 255 : 1,
+    ];
+    return ch.some((v) => Number.isNaN(v)) ? null : ch;
+  }
+
+  function formatColorChannels(ch) {
+    const h = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255)
+      .toString(16).padStart(2, '0');
+    return `${h(ch[0])}${h(ch[1])}${h(ch[2])}${h(ch[3])}`;
+  }
+
   function cubicBezierY(curve, alpha) {
     const [x1, y1, x2, y2] = curve;
     const sampleX = (t) => 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t;
@@ -150,6 +168,11 @@
         out[key] = va.map((x, i) =>
           typeof x === 'number' && typeof vb[i] === 'number' ? x + (vb[i] - x) * t : (t < 0.5 ? x : vb[i])
         );
+      } else if ((key === 'color' || key === 'rgba') && typeof va === 'string' && typeof vb === 'string') {
+        const ca = parseColorChannels(va), cb = parseColorChannels(vb);
+        out[key] = ca && cb
+          ? formatColorChannels(ca.map((x, i) => x + (cb[i] - x) * t))
+          : (t < 0.5 ? va : vb);
       } else {
         out[key] = t < 0.5 ? va : vb;
       }
@@ -179,7 +202,22 @@
           const out = {};
           for (const key of Object.keys(v0)) {
             const a = v0[key], b = v1[key];
-            if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+            if ((key === 'color' || key === 'rgba') && typeof a === 'string' && typeof b === 'string') {
+              // 4.x rgba 曲线按 R/G/B/A 四通道各取 4 个绝对控制点
+              const ca = parseColorChannels(a), cb = parseColorChannels(b);
+              if (ca && cb) {
+                out[key] = formatColorChannels(ca.map((x, c) => {
+                  const begin = c * 4;
+                  const cc = Array.isArray(f0.curve) && f0.curve.length >= begin + 4
+                    ? f0.curve.slice(begin, begin + 4) : null;
+                  return cc
+                    ? sampleBezierAbsolute(f0.time, x, cc[0], cc[1], cc[2], cc[3], f1.time, cb[c], time)
+                    : x + (cb[c] - x) * alpha;
+                }));
+              } else {
+                out[key] = a;
+              }
+            } else if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
               // deform 数组：曲线 0->1 表示整体插值进度
               const p = sampleBezierAbsolute(f0.time, 0, curve[0], curve[1], curve[2], curve[3], f1.time, 1, time);
               out[key] = a.map((x, i) => x + (b[i] - x) * p);
@@ -377,7 +415,7 @@
       const fctx = full.getContext('2d');
 
       if (region.rotated) {
-        // 裁剪框逆时针旋转 90° 还原后，放到完整画布的对应位置
+        // 图集内裁剪框顺时针旋转 90° 还原，再按 offsets 放回完整画布
         const raw = document.createElement('canvas');
         raw.width = Math.round(sw);
         raw.height = Math.round(sh);
@@ -389,9 +427,9 @@
         rctx.translate(sh, 0);
         rctx.rotate(Math.PI / 2);
         rctx.drawImage(raw, 0, 0);
-        fctx.drawImage(rot, oy, oh - ox - sw);
+        fctx.drawImage(rot, ox, oh - oy - rot.height);
       } else {
-        fctx.drawImage(tex.original, sx, sy, sw, sh, ox, oy, sw, sh);
+        fctx.drawImage(tex.original, sx, sy, sw, sh, ox, oh - oy - sh, sw, sh);
       }
 
       // 垂直翻转供 y-up 坐标系使用
@@ -554,8 +592,9 @@
       const slot = state.slotMap.get(slotName);
       if (!slot || !timelines) continue;
       if (timelines.attachment) {
+        // 附件时间轴是阶跃的：首个关键帧之前的时刻应保留槽位默认附件
         const frame = lastFrameBefore(timelines.attachment, t);
-        if (frame) slot.attachmentName = frame.name !== undefined ? frame.name : null;
+        if (frame && frame.time <= t) slot.attachmentName = frame.name !== undefined ? frame.name : null;
       }
       const colorTL = timelines.color || timelines.rgba;
       if (colorTL) {
