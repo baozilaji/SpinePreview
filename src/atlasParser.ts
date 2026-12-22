@@ -184,6 +184,9 @@ export function parseAtlas(text: string): AtlasData {
     // Spine 4.2: bounds 给出的是未旋转的宽高；rotate:90/270 时图集内实际矩形宽高互换。
     // 3.x/4.1 的 size 已是图集内实际宽高，不需要交换。
     if (hasBounds && region.rotated && Math.abs(region.rotateDeg % 180) === 90) {
+      // 无 offsets 时，未旋转的 bounds 尺寸就是原始尺寸（UV 0..1 对应它）
+      if (!region.origWidth) region.origWidth = region.width;
+      if (!region.origHeight) region.origHeight = region.height;
       const tmp = region.width;
       region.width = region.height;
       region.height = tmp;

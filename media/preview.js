@@ -153,6 +153,9 @@
     if ('name' in f || 'name' in defaults) {
       return { name: f.name !== undefined ? f.name : defaults.name };
     }
+    if ('inherit' in f || 'inherit' in defaults) {
+      return { inherit: f.inherit !== undefined ? f.inherit : defaults.inherit };
+    }
     if ('vertices' in f) return { vertices: f.vertices };
     if ('offsets' in f) return { offsets: f.offsets };
     return {};
@@ -240,7 +243,8 @@
     if (!frames || !frames.length) return null;
     let found = frames[0];
     for (const f of frames) {
-      if (f.time <= time) found = f;
+      // 空关键帧 {} 表示 time = 0
+      if (num(f.time, 0) <= time) found = f;
       else break;
     }
     return found;
@@ -405,8 +409,8 @@
 
       // 按 offsets 把裁剪区域放回 origWidth × origHeight 的完整画布，
       // 保证 UV 0..1 与原图一致（3.x/4.1 的 offsets 为 0 时等价于直接使用裁剪区域）
-      const ow = Math.max(region.origWidth || region.width, region.width) * tex.sxScale;
-      const oh = Math.max(region.origHeight || region.height, region.height) * tex.syScale;
+      const ow = (region.origWidth || region.width) * tex.sxScale;
+      const oh = (region.origHeight || region.height) * tex.syScale;
       const ox = region.offsetX * tex.sxScale;
       const oy = region.offsetY * tex.syScale;
       const full = document.createElement('canvas');
@@ -508,6 +512,9 @@
         shearX: num(def.shearX), shearY: num(def.shearY),
         length: num(def.length, 0),
         transform: def.transform || 'normal',
+        inherit: def.inherit || (def.inheritRotation === false
+          ? (def.inheritScale === false ? 'onlyTranslation' : 'noRotationOrReflection')
+          : (def.inheritScale === false ? 'noScale' : 'normal')),
         a: 1, b: 0, c: 0, d: 1, worldX: 0, worldY: 0,
       };
       state.bones.push(bone);
@@ -532,27 +539,82 @@
     computeWorldTransforms();
   }
 
+  /**
+   * 按 Spine 官方 Bone.updateWorldTransform 计算世界矩阵：world = parent * local，
+   * 并支持 inherit（normal / onlyTranslation / noRotationOrReflection / noScale / noScaleOrReflection）。
+   */
   function computeWorldTransforms() {
     for (const bone of state.bones) {
       const p = bone.parent;
       const x = bone.x, y = bone.y;
       const rot = bone.rotation;
       const sx = bone.scaleX, sy = bone.scaleY;
-      const pa = Math.cos(deg(rot + bone.shearX)) * sx;
-      const pb = Math.cos(deg(rot + bone.shearX + 90)) * sy;
-      const pc = Math.sin(deg(rot + bone.shearY)) * sx;
-      const pd = Math.sin(deg(rot + bone.shearY + 90)) * sy;
+      const rx = deg(rot + bone.shearX);
+      const ry = deg(rot + 90 + bone.shearY);
+      const la = Math.cos(rx) * sx;
+      const lb = Math.cos(ry) * sy;
+      const lc = Math.sin(rx) * sx;
+      const ld = Math.sin(ry) * sy;
       if (p) {
-        bone.a = pa * p.a + pb * p.c;
-        bone.b = pa * p.b + pb * p.d;
-        bone.c = pc * p.a + pd * p.c;
-        bone.d = pc * p.b + pd * p.d;
-        bone.worldX = p.a * x + p.b * y + p.worldX;
-        bone.worldY = p.c * x + p.d * y + p.worldY;
+        const pa = p.a, pb = p.b, pc = p.c, pd = p.d;
+        bone.worldX = pa * x + pb * y + p.worldX;
+        bone.worldY = pc * x + pd * y + p.worldY;
+        switch (bone.inherit) {
+          case 'onlyTranslation':
+            bone.a = la; bone.b = lb; bone.c = lc; bone.d = ld;
+            break;
+          case 'noRotationOrReflection': {
+            let na = pa, nb = pb, nc = pc, nd = pd;
+            const s = na * na + nc * nc;
+            let prx;
+            if (s > 0.0001) {
+              const t = Math.abs(na * nd - nb * nc) / s;
+              nb = nc * t;
+              nd = na * t;
+              prx = Math.atan2(nc, na) * 180 / Math.PI;
+            } else {
+              na = 0; nc = 0;
+              prx = 90 - Math.atan2(nd, nb) * 180 / Math.PI;
+            }
+            const rx2 = deg(rot + bone.shearX - prx);
+            const ry2 = deg(rot + 90 + bone.shearY - prx);
+            const l2a = Math.cos(rx2) * sx, l2b = Math.cos(ry2) * sy;
+            const l2c = Math.sin(rx2) * sx, l2d = Math.sin(ry2) * sy;
+            bone.a = na * l2a - nb * l2c;
+            bone.b = na * l2b - nb * l2d;
+            bone.c = nc * l2a + nd * l2c;
+            bone.d = nc * l2b + nd * l2d;
+            break;
+          }
+          case 'noScale':
+          case 'noScaleOrReflection': {
+            const r = deg(rot);
+            const cos = Math.cos(r), sin = Math.sin(r);
+            let za = pa * cos + pb * sin;
+            let zc = pc * cos + pd * sin;
+            let s = Math.hypot(za, zc);
+            if (s > 0.00001) { za /= s; zc /= s; }
+            s = Math.hypot(za, zc);
+            if (bone.inherit === 'noScale' && (pa * pd - pb * pc < 0)) s = -s;
+            const r2 = Math.PI / 2 + Math.atan2(zc, za);
+            const zb = Math.cos(r2) * s, zd = Math.sin(r2) * s;
+            bone.a = za * la + zb * lc;
+            bone.b = za * lb + zb * ld;
+            bone.c = zc * la + zd * lc;
+            bone.d = zc * lb + zd * ld;
+            break;
+          }
+          case 'normal':
+          default:
+            bone.a = pa * la + pb * lc;
+            bone.b = pa * lb + pb * ld;
+            bone.c = pc * la + pd * lc;
+            bone.d = pc * lb + pd * ld;
+            break;
+        }
       } else {
-        bone.a = pa; bone.b = pb; bone.c = pc; bone.d = pd;
-        bone.worldX = x;
-        bone.worldY = y;
+        bone.a = la; bone.b = lb; bone.c = lc; bone.d = ld;
+        bone.worldX = x; bone.worldY = y;
       }
     }
   }
@@ -570,10 +632,21 @@
       if (timelines.rotate) {
         bone.rotation += sampleFrames(timelines.rotate, t, { value: 0 }, { value: 0 }).value;
       }
+      if (timelines.inherit) {
+        const frame = lastFrameBefore(timelines.inherit, t);
+        if (frame && frame.time <= t && frame.inherit) bone.inherit = frame.inherit;
+      }
       if (timelines.translate) {
         const x = sampleFrames(timelines.translate, t, { x: 0 }, { x: 0, y: 0 }, 0).x;
         const y = sampleFrames(timelines.translate, t, { y: 0 }, { x: 0, y: 0 }, 1).y;
         bone.x += x; bone.y += y;
+      }
+      // Spine 4.2 支持单轴平移时间轴
+      if (timelines.translatex) {
+        bone.x += sampleFrames(timelines.translatex, t, { value: 0 }, { value: 0 }).value;
+      }
+      if (timelines.translatey) {
+        bone.y += sampleFrames(timelines.translatey, t, { value: 0 }, { value: 0 }).value;
       }
       if (timelines.scale) {
         const x = sampleFrames(timelines.scale, t, { x: 1 }, { x: 1, y: 1 }, 0).x;
