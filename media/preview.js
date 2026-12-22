@@ -62,6 +62,7 @@
     showSlots: false,
     showMesh: false,
     showGrid: true,
+    curveAbsolute: false,
     textures: new Map(),
     regionCache: new Map(),
     lastTs: 0,
@@ -103,6 +104,22 @@
     return sampleY(t);
   }
 
+  /** Spine 4.x 曲线控制点为绝对坐标：x 是秒、y 是实际属性值 */
+  function sampleBezierAbsolute(t0, v0, cx1, cy1, cx2, cy2, t1, v1, time) {
+    const sampleX = (u) => {
+      const m = 1 - u;
+      return m * m * m * t0 + 3 * m * m * u * cx1 + 3 * m * u * u * cx2 + u * u * u * t1;
+    };
+    let lo = 0, hi = 1, u = 0.5;
+    for (let i = 0; i < 16; i++) {
+      u = (lo + hi) / 2;
+      if (sampleX(u) < time) lo = u;
+      else hi = u;
+    }
+    const m = 1 - u;
+    return m * m * m * v0 + 3 * m * m * u * cy1 + 3 * m * u * u * cy2 + u * u * u * v1;
+  }
+
   function frameValue(frame, defaults = {}) {
     const f = frame || {};
     const v = f.value !== undefined ? f.value : f.angle;
@@ -140,7 +157,7 @@
     return out;
   }
 
-  function sampleFrames(frames, time, fallback, defaults = {}) {
+  function sampleFrames(frames, time, fallback, defaults = {}, channel = 0) {
     if (!frames || !frames.length) return fallback;
     if (time <= frames[0].time) return frameValue(frames[0], defaults);
     const last = frames[frames.length - 1];
@@ -152,9 +169,29 @@
         if (f0.curve === 'stepped' || f0.curve === 'step') return v0;
         const span = f1.time - f0.time;
         const alpha = span > 0 ? (time - f0.time) / span : 0;
-        const factor = Array.isArray(f0.curve) && f0.curve.length >= 4
-          ? cubicBezierY(f0.curve.slice(0, 4), alpha)
-          : alpha;
+        // 多通道时间轴（translate/scale/shear）按通道各取 4 个控制点
+        const begin = channel * 4;
+        const curve = Array.isArray(f0.curve) && f0.curve.length >= begin + 4
+          ? f0.curve.slice(begin, begin + 4)
+          : null;
+        if (curve && state.curveAbsolute) {
+          // Spine 4.x：控制点为绝对坐标，直接按当前时间求绝对属性值
+          const out = {};
+          for (const key of Object.keys(v0)) {
+            const a = v0[key], b = v1[key];
+            if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+              // deform 数组：曲线 0->1 表示整体插值进度
+              const p = sampleBezierAbsolute(f0.time, 0, curve[0], curve[1], curve[2], curve[3], f1.time, 1, time);
+              out[key] = a.map((x, i) => x + (b[i] - x) * p);
+            } else if (typeof a === 'number' && typeof b === 'number') {
+              out[key] = sampleBezierAbsolute(f0.time, a, curve[0], curve[1], curve[2], curve[3], f1.time, b, time);
+            } else {
+              out[key] = a;
+            }
+          }
+          return out;
+        }
+        const factor = curve ? cubicBezierY(curve, alpha) : alpha;
         return interpolateValues(v0, v1, factor);
       }
     }
@@ -202,11 +239,11 @@
   /** 一次性规范化 3.x / 4.1 / 4.2 动画数据，避免每帧重复处理 */
   function normalizeAnimations(data) {
     const skins = normalizeSkins(data);
-    const findBaseVertices = (skinName, slotName, attName) => {
+    const findBaseAttachment = (skinName, slotName, attName) => {
       const order = [skins.find((s) => s.name === 'default'), skins.find((s) => s.name === skinName)];
       for (const s of order) {
-        const v = s?.slots?.[slotName]?.[attName]?.vertices;
-        if (Array.isArray(v)) return v;
+        const att = s?.slots?.[slotName]?.[attName];
+        if (att && Array.isArray(att.vertices)) return att;
       }
       return null;
     };
@@ -245,9 +282,12 @@
         if (!node || typeof node !== 'object') return;
         if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
           normFrames(node);
-          const base = findBaseVertices(skinName, slotName, attName);
-          const baseLen = base
-            ? base.length
+          const att = findBaseAttachment(skinName, slotName, attName);
+          // 官方 deform 长度：加权网格 (vertices.length / 3) << 1（每骨骼影响条目一对 dx,dy），
+          // 非加权网格与 vertices 等长
+          const weighted = att && att.uvs && att.vertices.length > att.uvs.length;
+          const baseLen = att
+            ? (weighted ? (att.vertices.length / 3) << 1 : att.vertices.length)
             : Math.max(0, ...node.map((f) => num(f.offset, 0) + (f.vertices?.length || 0)));
           if (baseLen <= 0) return;
           for (const f of node) {
@@ -493,16 +533,19 @@
         bone.rotation += sampleFrames(timelines.rotate, t, { value: 0 }, { value: 0 }).value;
       }
       if (timelines.translate) {
-        const v = sampleFrames(timelines.translate, t, { x: 0, y: 0 }, { x: 0, y: 0 });
-        bone.x += v.x; bone.y += v.y;
+        const x = sampleFrames(timelines.translate, t, { x: 0 }, { x: 0, y: 0 }, 0).x;
+        const y = sampleFrames(timelines.translate, t, { y: 0 }, { x: 0, y: 0 }, 1).y;
+        bone.x += x; bone.y += y;
       }
       if (timelines.scale) {
-        const v = sampleFrames(timelines.scale, t, { x: 1, y: 1 }, { x: 1, y: 1 });
-        bone.scaleX *= v.x; bone.scaleY *= v.y;
+        const x = sampleFrames(timelines.scale, t, { x: 1 }, { x: 1, y: 1 }, 0).x;
+        const y = sampleFrames(timelines.scale, t, { y: 1 }, { x: 1, y: 1 }, 1).y;
+        bone.scaleX *= x; bone.scaleY *= y;
       }
       if (timelines.shear) {
-        const v = sampleFrames(timelines.shear, t, { x: 0, y: 0 }, { x: 0, y: 0 });
-        bone.shearX += v.x; bone.shearY += v.y;
+        const x = sampleFrames(timelines.shear, t, { x: 0 }, { x: 0, y: 0 }, 0).x;
+        const y = sampleFrames(timelines.shear, t, { y: 0 }, { x: 0, y: 0 }, 1).y;
+        bone.shearX += x; bone.shearY += y;
       }
     }
 
@@ -537,16 +580,12 @@
       }
     }
 
-    // deform 时间轴：帧中 vertices 是相对 setup 顶点的偏移，需叠加到基础顶点
-    const skin = mergedSkin();
+    // deform 时间轴：帧中 vertices 是相对偏移数组，应用时按骨骼影响条目顺序叠加
     const scanDeform = (node, slotName, attName) => {
       if (!node || typeof node !== 'object') return;
       if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
         const v = sampleFrames(node, t, null, {});
-        if (!v?.vertices) return;
-        const base = skin.slots[slotName]?.[attName]?.vertices;
-        if (!Array.isArray(base)) return;
-        state.deformMap.set(`${slotName}|${attName}`, base.map((x, i) => x + (v.vertices[i] || 0)));
+        if (v?.vertices) state.deformMap.set(`${slotName}|${attName}`, v.vertices);
         return;
       }
       for (const [key, child] of Object.entries(node)) {
@@ -666,11 +705,21 @@
     const d = ((d2[1] - d0[1]) * (s1[0] - s0[0]) - (d1[1] - d0[1]) * (s2[0] - s0[0])) / denom;
     const e = d0[0] - a * s0[0] - c * s0[1];
     const f = d0[1] - b * s0[0] - d * s0[1];
+    // 裁剪三角形向外微扩 0.6 屏幕像素，消除相邻三角形之间的抗锯齿缝隙
+    const cx = (d0[0] + d1[0] + d2[0]) / 3;
+    const cy = (d0[1] + d1[1] + d2[1]) / 3;
+    const pad = 0.6 / state.zoom;
+    const expand = (p) => {
+      const dx = p[0] - cx, dy = p[1] - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      return [p[0] + (dx / len) * pad, p[1] + (dy / len) * pad];
+    };
+    const e0 = expand(d0), e1 = expand(d1), e2 = expand(d2);
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(d0[0], d0[1]);
-    ctx.lineTo(d1[0], d1[1]);
-    ctx.lineTo(d2[0], d2[1]);
+    ctx.moveTo(e0[0], e0[1]);
+    ctx.lineTo(e1[0], e1[1]);
+    ctx.lineTo(e2[0], e2[1]);
     ctx.closePath();
     ctx.clip();
     ctx.transform(a, b, c, d, e, f);
@@ -721,22 +770,25 @@
    * 权重与对应骨骼世界矩阵相乘后累加（顶点数 > UV 数时为加权网格）。
    */
   function computeMeshWorldVertices(att, slot, attName) {
-    const raw =
+    const deform =
       state.deformMap.get(`${slot.name}|${attName}`) ||
       state.deformMap.get(`${slot.name}|${att.name || ''}`) ||
-      state.deformMap.get(`${slot.name}|null`) ||
-      att.vertices || [];
+      state.deformMap.get(`${slot.name}|null`);
+    const raw = att.vertices || [];
     const uvs = att.uvs || [];
     const bone = state.boneMap.get(slot.boneName);
     const out = [];
     if (raw.length > uvs.length) {
-      let i = 0;
+      let i = 0, d = 0;
       while (i < raw.length) {
         const cnt = raw[i++];
         if (!Number.isInteger(cnt) || cnt < 1 || cnt > 16) break;
         let wx = 0, wy = 0;
         for (let k = 0; k < cnt; k++) {
-          const bIdx = raw[i++], bx = raw[i++], by = raw[i++], w = raw[i++];
+          const bIdx = raw[i++];
+          const bx = raw[i++] + (deform ? deform[d++] || 0 : 0);
+          const by = raw[i++] + (deform ? deform[d++] || 0 : 0);
+          const w = raw[i++];
           const b = state.bones[bIdx];
           if (!b) continue;
           wx += w * (b.a * bx + b.b * by + b.worldX);
@@ -746,7 +798,8 @@
       }
     } else if (bone) {
       for (let i = 0; i + 1 < raw.length; i += 2) {
-        const x = raw[i], y = raw[i + 1];
+        const x = raw[i] + (deform ? deform[i] || 0 : 0);
+        const y = raw[i + 1] + (deform ? deform[i + 1] || 0 : 0);
         out.push(
           bone.a * x + bone.b * y + bone.worldX,
           bone.c * x + bone.d * y + bone.worldY
@@ -978,6 +1031,9 @@
     state.data = bundle.skeletonData;
     state.atlas = bundle.atlas;
     state.skins = normalizeSkins(state.data);
+    // Spine 4.x 的 curve 控制点是绝对坐标，3.x 是 0~1 归一化坐标
+    const major = parseInt(String(bundle.skeletonData?.skeleton?.spine || '').split('.')[0], 10);
+    state.curveAbsolute = Number.isFinite(major) && major >= 4;
     normalizeAnimations(state.data);
 
     // 皮肤下拉
@@ -1010,7 +1066,9 @@
     }
 
     state.fitted = false;
-    selectAnimation(anims[0] || '', true);
+    // 优先播放 idle 循环动画：部分资源把 down/up 等短过渡排在前面，直接取第一个会导致节奏过快
+    const defaultAnim = anims.find((n) => n.toLowerCase() === 'idle') || anims[0] || '';
+    selectAnimation(defaultAnim, true);
     buildTree();
     updateStatus();
     render();

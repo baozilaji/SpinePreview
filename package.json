@@ -2,7 +2,7 @@
   "name": "spine-preview",
   "displayName": "Spine Preview",
   "description": "在 VSCode 中直接预览 Spine 2D 骨骼动画（.json / .skel + .atlas + 贴图）",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "publisher": "workbuddy",
   "license": "MIT",
   "engines": {

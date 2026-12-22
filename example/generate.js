@@ -165,9 +165,10 @@ const skeleton = {
   animations: {
     idle: {
       bones: {
+        // Spine 4.x 曲线控制点为绝对坐标：[控制时间(秒), 控制值, 控制时间(秒), 控制值]
         torso: { rotate: [
-          { time: 0, value: 0, curve: [0.42, 0, 0.58, 1] },
-          { time: 0.6, value: 3, curve: [0.42, 0, 0.58, 1] },
+          { time: 0, value: 0, curve: [0.25, 0, 0.35, 3] },
+          { time: 0.6, value: 3, curve: [0.85, 3, 0.95, 0] },
           { time: 1.2, value: 0 },
         ] },
         head: { rotate: [
