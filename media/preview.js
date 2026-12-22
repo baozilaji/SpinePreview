@@ -103,15 +103,23 @@
     return sampleY(t);
   }
 
-  function frameValue(frame) {
-    if (!frame) return {};
-    if ('value' in frame && frame.value !== undefined) return { value: num(frame.value) };
-    if ('x' in frame || 'y' in frame) return { x: num(frame.x), y: num(frame.y) };
-    if ('color' in frame) return { color: frame.color };
-    if ('rgba' in frame) return { color: frame.rgba };
-    if ('name' in frame) return { name: frame.name };
-    if ('vertices' in frame) return { vertices: frame.vertices };
-    if ('offsets' in frame) return { offsets: frame.offsets };
+  function frameValue(frame, defaults = {}) {
+    const f = frame || {};
+    const v = f.value !== undefined ? f.value : f.angle;
+    if (v !== undefined || 'value' in defaults) {
+      return { value: num(v, num(defaults.value)) };
+    }
+    if ('x' in f || 'y' in f || 'x' in defaults || 'y' in defaults) {
+      return { x: num(f.x, num(defaults.x)), y: num(f.y, num(defaults.y)) };
+    }
+    if (f.color !== undefined || f.rgba !== undefined || 'color' in defaults) {
+      return { color: f.color || f.rgba || defaults.color };
+    }
+    if ('name' in f || 'name' in defaults) {
+      return { name: f.name !== undefined ? f.name : defaults.name };
+    }
+    if ('vertices' in f) return { vertices: f.vertices };
+    if ('offsets' in f) return { offsets: f.offsets };
     return {};
   }
 
@@ -121,6 +129,10 @@
       const va = a[key], vb = b[key];
       if (typeof va === 'number' && typeof vb === 'number') {
         out[key] = va + (vb - va) * t;
+      } else if (Array.isArray(va) && Array.isArray(vb) && va.length === vb.length) {
+        out[key] = va.map((x, i) =>
+          typeof x === 'number' && typeof vb[i] === 'number' ? x + (vb[i] - x) * t : (t < 0.5 ? x : vb[i])
+        );
       } else {
         out[key] = t < 0.5 ? va : vb;
       }
@@ -128,15 +140,15 @@
     return out;
   }
 
-  function sampleFrames(frames, time, fallback) {
+  function sampleFrames(frames, time, fallback, defaults = {}) {
     if (!frames || !frames.length) return fallback;
-    if (time <= frames[0].time) return frameValue(frames[0]);
+    if (time <= frames[0].time) return frameValue(frames[0], defaults);
     const last = frames[frames.length - 1];
-    if (time >= last.time) return frameValue(last);
+    if (time >= last.time) return frameValue(last, defaults);
     for (let i = 0; i < frames.length - 1; i++) {
       const f0 = frames[i], f1 = frames[i + 1];
       if (time >= f0.time && time <= f1.time) {
-        const v0 = frameValue(f0), v1 = frameValue(f1);
+        const v0 = frameValue(f0, defaults), v1 = frameValue(f1, defaults);
         if (f0.curve === 'stepped' || f0.curve === 'step') return v0;
         const span = f1.time - f0.time;
         const alpha = span > 0 ? (time - f0.time) / span : 0;
@@ -146,7 +158,7 @@
         return interpolateValues(v0, v1, factor);
       }
     }
-    return frameValue(last);
+    return frameValue(last, defaults);
   }
 
   function lastFrameBefore(frames, time) {
@@ -185,6 +197,80 @@
     };
     scanDeform(anim.deform);
     return max;
+  }
+
+  /** 一次性规范化 3.x / 4.1 / 4.2 动画数据，避免每帧重复处理 */
+  function normalizeAnimations(data) {
+    const skins = normalizeSkins(data);
+    const findBaseVertices = (skinName, slotName, attName) => {
+      const order = [skins.find((s) => s.name === 'default'), skins.find((s) => s.name === skinName)];
+      for (const s of order) {
+        const v = s?.slots?.[slotName]?.[attName]?.vertices;
+        if (Array.isArray(v)) return v;
+      }
+      return null;
+    };
+    const normFrames = (frames) => {
+      if (!Array.isArray(frames)) return;
+      for (const f of frames) if (f && typeof f === 'object' && f.time === undefined) f.time = 0;
+      frames.sort((a, b) => (a?.time || 0) - (b?.time || 0));
+    };
+
+    for (const anim of Object.values(data.animations || {})) {
+      // Spine 4.2 将 deform 时间轴移至 animations.*.attachments
+      if (anim.attachments && !anim.deform) {
+        anim.deform = {};
+        for (const [skinName, slots] of Object.entries(anim.attachments)) {
+          anim.deform[skinName] = {};
+          for (const [slotName, atts] of Object.entries(slots || {})) {
+            anim.deform[skinName][slotName] = {};
+            for (const [attName, info] of Object.entries(atts || {})) {
+              if (Array.isArray(info)) anim.deform[skinName][slotName][attName] = info;
+              else if (info?.deform) anim.deform[skinName][slotName][attName] = info.deform;
+            }
+          }
+        }
+      }
+
+      for (const timelines of Object.values(anim.bones || {})) {
+        for (const frames of Object.values(timelines || {})) normFrames(frames);
+      }
+      for (const timelines of Object.values(anim.slots || {})) {
+        for (const frames of Object.values(timelines || {})) normFrames(frames);
+      }
+      normFrames(anim.drawOrder);
+
+      // deform 的 vertices 为相对偏移，按 offset 展开为完整长度数组以便插值
+      const walkDeform = (node, skinName, slotName, attName) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
+          normFrames(node);
+          const base = findBaseVertices(skinName, slotName, attName);
+          const baseLen = base
+            ? base.length
+            : Math.max(0, ...node.map((f) => num(f.offset, 0) + (f.vertices?.length || 0)));
+          if (baseLen <= 0) return;
+          for (const f of node) {
+            const full = new Array(baseLen).fill(0);
+            if (f.vertices) {
+              const off = num(f.offset, 0);
+              for (let i = 0; i < f.vertices.length && off + i < baseLen; i++) {
+                full[off + i] = f.vertices[i];
+              }
+            }
+            f.vertices = full;
+          }
+          return;
+        }
+        for (const [key, child] of Object.entries(node)) {
+          if (skinName === null) walkDeform(child, key, null, null);
+          else if (slotName === null) walkDeform(child, skinName, key, null);
+          else if (attName === null) walkDeform(child, skinName, slotName, key);
+          else walkDeform(child, skinName, slotName, attName);
+        }
+      };
+      walkDeform(anim.deform, null, null, null);
+    }
   }
 
   function loadImage(src) {
@@ -239,8 +325,19 @@
       const sy = region.y * tex.syScale;
       if (sw <= 0 || sh <= 0) continue;
 
+      // 按 offsets 把裁剪区域放回 origWidth × origHeight 的完整画布，
+      // 保证 UV 0..1 与原图一致（3.x/4.1 的 offsets 为 0 时等价于直接使用裁剪区域）
+      const ow = Math.max(region.origWidth || region.width, region.width) * tex.sxScale;
+      const oh = Math.max(region.origHeight || region.height, region.height) * tex.syScale;
+      const ox = region.offsetX * tex.sxScale;
+      const oy = region.offsetY * tex.syScale;
+      const full = document.createElement('canvas');
+      full.width = Math.round(ow);
+      full.height = Math.round(oh);
+      const fctx = full.getContext('2d');
+
       if (region.rotated) {
-        // 从原图提取区域 -> 逆时针旋转 90° 还原 -> 垂直翻转供 y-up 坐标系使用
+        // 裁剪框逆时针旋转 90° 还原后，放到完整画布的对应位置
         const raw = document.createElement('canvas');
         raw.width = Math.round(sw);
         raw.height = Math.round(sh);
@@ -249,29 +346,25 @@
         rot.width = Math.round(sh);
         rot.height = Math.round(sw);
         const rctx = rot.getContext('2d');
-        rctx.translate(0, sw);
-        rctx.rotate(-Math.PI / 2);
+        rctx.translate(sh, 0);
+        rctx.rotate(Math.PI / 2);
         rctx.drawImage(raw, 0, 0);
-        const out = document.createElement('canvas');
-        out.width = rot.width;
-        out.height = rot.height;
-        const octx = out.getContext('2d');
-        octx.translate(0, out.height);
-        octx.scale(1, -1);
-        octx.drawImage(rot, 0, 0);
-        state.regionCache.set(region.name, {
-          canvas: out, sx: 0, sy: 0, sw: out.width, sh: out.height, region,
-        });
+        fctx.drawImage(rot, oy, oh - ox - sw);
       } else {
-        state.regionCache.set(region.name, {
-          canvas: tex.canvas,
-          sx,
-          sy: tex.height - sy - sh,
-          sw,
-          sh,
-          region,
-        });
+        fctx.drawImage(tex.original, sx, sy, sw, sh, ox, oy, sw, sh);
       }
+
+      // 垂直翻转供 y-up 坐标系使用
+      const flipped = document.createElement('canvas');
+      flipped.width = full.width;
+      flipped.height = full.height;
+      const flctx = flipped.getContext('2d');
+      flctx.translate(0, flipped.height);
+      flctx.scale(1, -1);
+      flctx.drawImage(full, 0, 0);
+      state.regionCache.set(region.name, {
+        canvas: flipped, sx: 0, sy: 0, sw: flipped.width, sh: flipped.height, region,
+      });
     }
   }
 
@@ -285,7 +378,8 @@
       for (const skin of raw) {
         list.push({
           name: skin.name || 'default',
-          slots: skin.slots || {},
+          // Spine 4.2 使用 attachments，4.1 及更早使用 slots
+          slots: skin.attachments || skin.slots || {},
           bones: skin.bones || [],
         });
       }
@@ -395,17 +489,19 @@
     for (const [boneName, timelines] of Object.entries(anim.bones || {})) {
       const bone = state.boneMap.get(boneName);
       if (!bone || !timelines) continue;
-      if (timelines.rotate) bone.rotation += sampleFrames(timelines.rotate, t, { value: 0 }).value;
+      if (timelines.rotate) {
+        bone.rotation += sampleFrames(timelines.rotate, t, { value: 0 }, { value: 0 }).value;
+      }
       if (timelines.translate) {
-        const v = sampleFrames(timelines.translate, t, { x: 0, y: 0 });
+        const v = sampleFrames(timelines.translate, t, { x: 0, y: 0 }, { x: 0, y: 0 });
         bone.x += v.x; bone.y += v.y;
       }
       if (timelines.scale) {
-        const v = sampleFrames(timelines.scale, t, { x: 1, y: 1 });
+        const v = sampleFrames(timelines.scale, t, { x: 1, y: 1 }, { x: 1, y: 1 });
         bone.scaleX *= v.x; bone.scaleY *= v.y;
       }
       if (timelines.shear) {
-        const v = sampleFrames(timelines.shear, t, { x: 0, y: 0 });
+        const v = sampleFrames(timelines.shear, t, { x: 0, y: 0 }, { x: 0, y: 0 });
         bone.shearX += v.x; bone.shearY += v.y;
       }
     }
@@ -416,11 +512,11 @@
       if (!slot || !timelines) continue;
       if (timelines.attachment) {
         const frame = lastFrameBefore(timelines.attachment, t);
-        if (frame) slot.attachmentName = frame.name || null;
+        if (frame) slot.attachmentName = frame.name !== undefined ? frame.name : null;
       }
       const colorTL = timelines.color || timelines.rgba;
       if (colorTL) {
-        const v = sampleFrames(colorTL, t, { color: slot.color });
+        const v = sampleFrames(colorTL, t, { color: slot.color }, { color: 'ffffffff' });
         if (v.color) slot.color = v.color;
       }
     }
@@ -441,12 +537,16 @@
       }
     }
 
-    // deform 时间轴
+    // deform 时间轴：帧中 vertices 是相对 setup 顶点的偏移，需叠加到基础顶点
+    const skin = mergedSkin();
     const scanDeform = (node, slotName, attName) => {
       if (!node || typeof node !== 'object') return;
       if (Array.isArray(node) && node.length && typeof node[0] === 'object' && 'time' in node[0]) {
-        const frame = lastFrameBefore(node, t);
-        if (frame?.vertices) state.deformMap.set(`${slotName}|${attName}`, frame.vertices);
+        const v = sampleFrames(node, t, null, {});
+        if (!v?.vertices) return;
+        const base = skin.slots[slotName]?.[attName]?.vertices;
+        if (!Array.isArray(base)) return;
+        state.deformMap.set(`${slotName}|${attName}`, base.map((x, i) => x + (v.vertices[i] || 0)));
         return;
       }
       for (const [key, child] of Object.entries(node)) {
@@ -498,6 +598,12 @@
       const att = skin.slots[slot.name]?.[slot.attachmentName];
       const bone = state.boneMap.get(slot.boneName);
       if (!att || !bone) continue;
+      const isMesh = att.type === 'mesh' || (Array.isArray(att.vertices) && att.vertices.length > 8);
+      if (isMesh) {
+        const verts = computeMeshWorldVertices(att, slot, slot.attachmentName);
+        for (let i = 0; i + 1 < verts.length; i += 2) include(verts[i], verts[i + 1], 0);
+        continue;
+      }
       const w = num(att.width, 60), h = num(att.height, 60);
       const cx = bone.worldX + bone.a * num(att.x) + bone.b * num(att.y);
       const cy = bone.worldY + bone.c * num(att.x) + bone.d * num(att.y);
@@ -542,8 +648,9 @@
     ctx.globalAlpha = 1;
   }
 
-  function findRegion(att, slotName) {
-    const keys = [att.path, att.name, att.filename, slotName];
+  function findRegion(att, slotName, attName) {
+    // Spine 4.2 的 region 附件不带图像名，需用附件名查图集
+    const keys = [att.path, att.name, att.filename, attName, slotName];
     for (const key of keys) {
       if (key && state.regionCache.has(key)) return state.regionCache.get(key);
     }
@@ -585,14 +692,13 @@
     ctx.restore();
   }
 
-  function drawRegion(att, slot, skin) {
-    const cached = findRegion(att, slot.name);
+  function drawRegion(att, slot, skin, attName) {
+    const cached = findRegion(att, slot.name, attName);
     const w = num(att.width, cached?.region.origWidth || cached?.sw || 0);
     const h = num(att.height, cached?.region.origHeight || cached?.sh || 0);
-    const ox = cached ? num(cached.region.offsetX) : 0;
-    const oy = cached ? num(cached.region.offsetY) : 0;
 
-    ctx.translate(num(att.x) + ox, num(att.y) + oy);
+    // offsets 已在重建 region 画布时应用，这里不再重复叠加
+    ctx.translate(num(att.x), num(att.y));
     ctx.rotate(deg(num(att.rotation)));
     ctx.scale(num(att.scaleX, 1), num(att.scaleY, 1));
 
@@ -609,16 +715,52 @@
     }
   }
 
-  function drawMesh(att, slot, attName) {
-    const baseVertices = att.vertices || [];
-    const vertices =
+  /**
+   * 计算 mesh 顶点的世界坐标。
+   * Spine 4.2 加权网格编码：[boneCount, boneIdx, bindX, bindY, weight, ...]，
+   * 权重与对应骨骼世界矩阵相乘后累加（顶点数 > UV 数时为加权网格）。
+   */
+  function computeMeshWorldVertices(att, slot, attName) {
+    const raw =
       state.deformMap.get(`${slot.name}|${attName}`) ||
       state.deformMap.get(`${slot.name}|${att.name || ''}`) ||
       state.deformMap.get(`${slot.name}|null`) ||
-      baseVertices;
+      att.vertices || [];
+    const uvs = att.uvs || [];
+    const bone = state.boneMap.get(slot.boneName);
+    const out = [];
+    if (raw.length > uvs.length) {
+      let i = 0;
+      while (i < raw.length) {
+        const cnt = raw[i++];
+        if (!Number.isInteger(cnt) || cnt < 1 || cnt > 16) break;
+        let wx = 0, wy = 0;
+        for (let k = 0; k < cnt; k++) {
+          const bIdx = raw[i++], bx = raw[i++], by = raw[i++], w = raw[i++];
+          const b = state.bones[bIdx];
+          if (!b) continue;
+          wx += w * (b.a * bx + b.b * by + b.worldX);
+          wy += w * (b.c * bx + b.d * by + b.worldY);
+        }
+        out.push(wx, wy);
+      }
+    } else if (bone) {
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        const x = raw[i], y = raw[i + 1];
+        out.push(
+          bone.a * x + bone.b * y + bone.worldX,
+          bone.c * x + bone.d * y + bone.worldY
+        );
+      }
+    }
+    return out;
+  }
+
+  function drawMesh(att, slot, attName) {
+    const vertices = computeMeshWorldVertices(att, slot, attName);
     const triangles = att.triangles || [];
     const uvs = att.uvs || [];
-    const cached = findRegion(att, slot.name);
+    const cached = findRegion(att, slot.name, attName);
     const nVerts = Math.floor(vertices.length / 2);
 
     if (cached) {
@@ -688,8 +830,12 @@
       const att = skin.slots[slot.name]?.[attName];
       if (!att) continue;
 
+      const isMesh = att.type === 'mesh' || (Array.isArray(att.vertices) && att.vertices.length > 8);
+      // mesh 附件也可能带 edges 字段，只有显式 type 才是 boundingbox
+      const isBB = att.type === 'boundingbox';
       ctx.save();
-      ctx.transform(bone.a, bone.c, bone.b, bone.d, bone.worldX, bone.worldY);
+      // mesh 顶点已换算到世界坐标；其余附件在骨骼局部坐标系下绘制
+      if (!isMesh) ctx.transform(bone.a, bone.c, bone.b, bone.d, bone.worldX, bone.worldY);
       const rgba = hexToRgba(slot.color, null);
       if (rgba) {
         const m = rgba.match(/rgba\((\d+),(\d+),(\d+),([\d.]+)\)/);
@@ -699,11 +845,9 @@
       else if (slot.blend === 'multiply') ctx.globalCompositeOperation = 'multiply';
       else if (slot.blend === 'screen') ctx.globalCompositeOperation = 'screen';
 
-      const isMesh = att.type === 'mesh' || (Array.isArray(att.vertices) && att.vertices.length > 8);
-      const isBB = att.type === 'boundingbox' || (Array.isArray(att.vertices) && att.edges);
       if (isBB) drawBoundingBox(att);
       else if (isMesh) drawMesh(att, slot, attName);
-      else drawRegion(att, slot, skin);
+      else drawRegion(att, slot, skin, attName);
       ctx.restore();
     }
 
@@ -834,6 +978,7 @@
     state.data = bundle.skeletonData;
     state.atlas = bundle.atlas;
     state.skins = normalizeSkins(state.data);
+    normalizeAnimations(state.data);
 
     // 皮肤下拉
     els.skinSelect.innerHTML = '';

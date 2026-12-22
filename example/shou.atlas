@@ -1,0 +1,17 @@
+shou.png
+size:759,215
+filter:Linear,Linear
+guanguan
+bounds:2,2,211,209
+offsets:1,0,212,209
+rotate:90
+q1
+bounds:600,56,157,157
+offsets:1,1,159,159
+q2
+bounds:213,14,199,199
+offsets:4,4,207,207
+shou
+bounds:414,7,206,184
+offsets:31,42,268,268
+rotate:90

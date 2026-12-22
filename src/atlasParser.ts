@@ -1,8 +1,8 @@
 /**
- * Spine .atlas 文本解析器（兼容 3.x / 4.x 图集格式）
+ * Spine .atlas 文本解析器（兼容 3.x / 4.1 / 4.2 图集格式）
  *
- * 格式约定：贴图页文件名与页属性（size/format/filter/repeat）不缩进，
- * 区域名不缩进，区域属性（rotate/xy/size/orig/offset/index）缩进。
+ * 3.x/4.1: 页属性不缩进，区域属性缩进，使用 xy/size/orig/offset/rotate
+ * 4.2:     页属性与区域属性均不缩进，使用 bounds/offsets/rotate
  */
 
 export interface AtlasPage {
@@ -38,7 +38,7 @@ export interface AtlasData {
   errors: string[];
 }
 
-const PAGE_KEYS = new Set(['size', 'format', 'filter', 'repeat', 'pma', 'scale', 'page']);
+const PAGE_ONLY_KEYS = new Set(['format', 'filter', 'repeat', 'pma', 'scale', 'page']);
 
 function parseNumbers(raw: string): number[] {
   return raw
@@ -61,37 +61,39 @@ function parseRotate(raw: string): { rotated: boolean; rotateDeg: number } {
     : { rotated: Math.abs(deg % 360) !== 0, rotateDeg: deg };
 }
 
+interface Block {
+  name: string;
+  lineNumber: number;
+  props: Array<{ key: string; val: string }>;
+}
+
 export function parseAtlas(text: string): AtlasData {
   const result: AtlasData = { pages: [], regions: {}, errors: [] };
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
 
-  // 预处理：保留原始缩进信息，跳过纯空行
-  const entries: Array<{ line: string; indented: boolean }> = [];
-  for (const line of lines) {
-    if (line.trim() === '') continue;
-    entries.push({ line: line.trim(), indented: /^\s/.test(line) });
+  // 按「名称行 + 后续属性行」切块，不依赖缩进，兼容 3.x/4.1/4.2
+  const blocks: Block[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === '') continue;
+    const colon = line.indexOf(':');
+    if (colon <= 0) {
+      blocks.push({ name: line, lineNumber: i + 1, props: [] });
+    } else if (blocks.length > 0) {
+      blocks[blocks.length - 1].props.push({
+        key: line.slice(0, colon).trim().toLowerCase(),
+        val: line.slice(colon + 1).trim(),
+      });
+    }
   }
 
-  // 贴图页文件名后面紧跟不缩进的页属性（如 size: 256, 256）
-  const isPageHeaderAt = (index: number): boolean => {
-    const next = entries[index + 1];
-    if (!next || next.indented || !next.line.includes(':')) return false;
-    const key = next.line.slice(0, next.line.indexOf(':')).trim().toLowerCase();
-    return PAGE_KEYS.has(key);
-  };
-
   let currentPage: AtlasPage | null = null;
-  let currentRegion: AtlasRegion | null = null;
+  for (const block of blocks) {
+    const isPage = block.props.some((p) => PAGE_ONLY_KEYS.has(p.key));
 
-  for (let i = 0; i < entries.length; i++) {
-    const { line, indented } = entries[i];
-    const colon = line.indexOf(':');
-    const key = colon > 0 ? line.slice(0, colon).trim().toLowerCase() : '';
-    const val = colon > 0 ? line.slice(colon + 1).trim() : '';
-
-    // 贴图页属性（不缩进）
-    if (!indented && colon > 0 && PAGE_KEYS.has(key)) {
-      if (currentPage) {
+    if (isPage) {
+      currentPage = { name: block.name, width: 0, height: 0, format: '', pma: false };
+      for (const { key, val } of block.props) {
         if (key === 'size') {
           const [w, h] = parseNumbers(val);
           currentPage.width = w || 0;
@@ -102,88 +104,82 @@ export function parseAtlas(text: string): AtlasData {
           currentPage.pma = val.toLowerCase() === 'true';
         }
       }
+      result.pages.push(currentPage);
       continue;
     }
 
-    // 区域属性（缩进）
-    if (colon > 0) {
-      if (currentRegion) {
-        switch (key) {
-          case 'xy': {
-            const [x, y] = parseNumbers(val);
-            currentRegion.x = x || 0;
-            currentRegion.y = y || 0;
-            break;
-          }
-          case 'size': {
-            const [w, h] = parseNumbers(val);
-            currentRegion.width = w || 0;
-            currentRegion.height = h || 0;
-            break;
-          }
-          case 'bounds': {
-            const [x, y, w, h] = parseNumbers(val);
-            currentRegion.x = x || 0;
-            currentRegion.y = y || 0;
-            currentRegion.width = w || 0;
-            currentRegion.height = h || 0;
-            break;
-          }
-          case 'orig': {
-            const [w, h] = parseNumbers(val);
-            currentRegion.origWidth = w || 0;
-            currentRegion.origHeight = h || 0;
-            break;
-          }
-          case 'offset': {
-            const [x, y] = parseNumbers(val);
-            currentRegion.offsetX = x || 0;
-            currentRegion.offsetY = y || 0;
-            break;
-          }
-          case 'index': {
-            const idx = parseInt(val, 10);
-            currentRegion.index = Number.isNaN(idx) ? -1 : idx;
-            break;
-          }
-          case 'rotate': {
-            const r = parseRotate(val);
-            currentRegion.rotated = r.rotated;
-            currentRegion.rotateDeg = r.rotateDeg;
-            break;
-          }
+    if (!currentPage) {
+      result.errors.push(`图集在第 ${block.lineNumber} 行出现区域 "${block.name}"，但之前没有贴图页声明`);
+      continue;
+    }
+
+    const region: AtlasRegion = {
+      name: block.name,
+      page: currentPage.name,
+      x: 0, y: 0, width: 0, height: 0,
+      origWidth: 0, origHeight: 0,
+      offsetX: 0, offsetY: 0,
+      index: -1,
+      rotated: false,
+      rotateDeg: 0,
+    };
+    for (const { key, val } of block.props) {
+      switch (key) {
+        case 'xy': {
+          const [x, y] = parseNumbers(val);
+          region.x = x || 0;
+          region.y = y || 0;
+          break;
+        }
+        case 'size': {
+          const [w, h] = parseNumbers(val);
+          region.width = w || 0;
+          region.height = h || 0;
+          break;
+        }
+        case 'bounds': {
+          const [x, y, w, h] = parseNumbers(val);
+          region.x = x || 0;
+          region.y = y || 0;
+          region.width = w || 0;
+          region.height = h || 0;
+          break;
+        }
+        case 'orig': {
+          const [w, h] = parseNumbers(val);
+          region.origWidth = w || 0;
+          region.origHeight = h || 0;
+          break;
+        }
+        case 'offset': {
+          const [x, y] = parseNumbers(val);
+          region.offsetX = x || 0;
+          region.offsetY = y || 0;
+          break;
+        }
+        case 'offsets': {
+          // Spine 4.2: offsets: offsetX, offsetY, origWidth, origHeight
+          const [ox, oy, ow, oh] = parseNumbers(val);
+          region.offsetX = ox || 0;
+          region.offsetY = oy || 0;
+          region.origWidth = ow || 0;
+          region.origHeight = oh || 0;
+          break;
+        }
+        case 'index': {
+          const idx = parseInt(val, 10);
+          region.index = Number.isNaN(idx) ? -1 : idx;
+          break;
+        }
+        case 'rotate': {
+          const r = parseRotate(val);
+          region.rotated = r.rotated;
+          region.rotateDeg = r.rotateDeg;
+          break;
         }
       }
-      continue;
     }
-
-    // 名称行：贴图页文件名或区域名
-    if (isPageHeaderAt(i)) {
-      currentPage = { name: line, width: 0, height: 0, format: '', pma: false };
-      currentRegion = null;
-      result.pages.push(currentPage);
-    } else {
-      if (!currentPage) {
-        result.errors.push(`图集在第 ${i + 1} 行出现区域 "${line}"，但之前没有贴图页声明`);
-        continue;
-      }
-      currentRegion = {
-        name: line,
-        page: currentPage.name,
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        origWidth: 0,
-        origHeight: 0,
-        offsetX: 0,
-        offsetY: 0,
-        index: -1,
-        rotated: false,
-        rotateDeg: 0,
-      };
-      result.regions[line] = currentRegion;
-    }
+    result.regions[region.name] = region;
   }
 
   if (result.pages.length === 0) {
