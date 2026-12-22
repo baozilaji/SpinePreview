@@ -8,3 +8,5 @@ tsconfig.json
 **/*.ts
 !out/**/*.js
 example/**
+.github/**
+images/*.miora

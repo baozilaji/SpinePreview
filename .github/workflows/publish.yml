@@ -1,0 +1,64 @@
+name: Publish to VS Code Marketplace
+
+# 自动发版工作流（免 PAT，基于 GitHub OIDC + Marketplace Trusted Publishing）
+#
+# 前置条件（一次性，需在网页端完成）：
+# 1. 在 https://marketplace.visualstudio.com/manage 的 baozilaji publisher 设置里，
+#    把本仓库 baozilaji/SpinePreview 添加为「Trusted Publisher / 受信任的发布者」，
+#    否则 --oidc 会鉴权失败。
+#
+# 用法：
+# 升版本号 -> git commit -> git tag vX.Y.Z -> git push --tags
+# 工作流会自动编译并发布到 Marketplace。
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'   # 例如 v0.1.5
+  workflow_dispatch:
+
+permissions:
+  id-token: write  # vsce publish --oidc 必需（GitHub 颁发的短期 OIDC 令牌）
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Compile (tsc)
+        run: npm run compile
+
+      - name: Guard - publisher must not be "local"
+        run: |
+          PUB=$(node -p "require('./package.json').publisher")
+          if [ "$PUB" = "local" ]; then
+            echo "::error::package.json 的 publisher 仍是 'local'，请先改为 Marketplace 发布者 ID。"
+            exit 1
+          fi
+
+      - name: Guard - tag version must match package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::Git 标签 $TAG 与 package.json 版本 $PKG 不一致。请先升版本号再打标签。"
+            exit 1
+          fi
+
+      - name: Install vsce (supports --oidc)
+        run: npm install --no-save @vscode/vsce@latest
+
+      - name: Publish via OIDC (Trusted Publishing)
+        run: ./node_modules/.bin/vsce publish --oidc --no-dependencies --allow-missing-repository
